@@ -26,18 +26,86 @@ using namespace std;
 #include <iomanip>
 #include "hdf5_file_reader.h"
 
-HDF5_File_Writer::HDF5_File_Writer(string filename)
+HDF5_File_Writer::HDF5_File_Writer(string filename, bool create)
 {
 	m_filename = filename;
 	m_Group = "/";
 	m_File = -1;
 	m_KeepOpen = false;
+	m_FlushEachWrite = false;
+	if (!create)
+		return;
 	hid_t hdf5_file = H5Fcreate(m_filename.c_str(), H5F_ACC_TRUNC, H5P_DEFAULT, H5P_DEFAULT);
 	if (hdf5_file<0)
 	{
 		cerr << "HDF5_File_Writer::HDF5_File_Writer: Error, creating the given file \"" << m_filename << "\" failed" << endl;
 	}
 	H5Fclose(hdf5_file);
+}
+
+int HDF5_File_Writer::PruneNumbered(std::string group, unsigned long long last, int* removed)
+{
+	if (removed)
+		*removed = 0;
+	hid_t file = OpenFile();
+	if (file<0)
+		return -1;
+	int left = -1;
+	hid_t grp = -1;
+	// each level of the path, as H5Lexists() needs
+	bool exists = true;
+	std::string path;
+	vector<string> parts;
+	boost::split(parts, group, boost::is_any_of("/"));
+	for (const string& p : parts)
+	{
+		if (p.empty())
+			continue;
+		path += "/" + p;
+		if (!exists || (H5Lexists(file, path.c_str(), H5P_DEFAULT)<=0))
+			exists = false;
+	}
+	if (exists)
+		grp = H5Gopen(file, group.c_str(), H5P_DEFAULT);
+	if (grp>=0)
+	{
+		H5G_info_t info;
+		vector<string> names;
+		if (H5Gget_info(grp, &info)>=0)
+			for (hsize_t i=0; i<info.nlinks; ++i)
+			{
+				const ssize_t len = H5Lget_name_by_idx(grp, ".", H5_INDEX_NAME, H5_ITER_INC, i, NULL, 0, H5P_DEFAULT);
+				if (len<0)
+					continue;
+				vector<char> buf(len+1);
+				H5Lget_name_by_idx(grp, ".", H5_INDEX_NAME, H5_ITER_INC, i, buf.data(), len+1, H5P_DEFAULT);
+				names.push_back(buf.data());
+			}
+		left = 0;
+		bool failed = false;
+		for (const string& name : names)
+		{
+			char* end = NULL;
+			const unsigned long long ts = strtoull(name.c_str(), &end, 10);
+			if (name.empty() || *end)
+				continue;
+			if (ts>last)
+			{
+				failed |= (H5Ldelete(grp, name.c_str(), H5P_DEFAULT)<0);
+				if (removed)
+					++*removed;
+			}
+			else
+				++left;
+		}
+		H5Gclose(grp);
+		if (failed)
+			left = -1;
+	}
+	else if (!exists)
+		left = 0;
+	CloseFile(file);
+	return left;
 }
 
 HDF5_File_Writer::~HDF5_File_Writer()
@@ -73,6 +141,8 @@ void HDF5_File_Writer::CloseFile(hid_t hdf5_file)
 {
 	if (hdf5_file!=m_File)
 		H5Fclose(hdf5_file);
+	else if (m_FlushEachWrite)
+		H5Fflush(hdf5_file, H5F_SCOPE_GLOBAL);
 }
 
 hid_t HDF5_File_Writer::OpenGroup(hid_t hdf5_file, string group)

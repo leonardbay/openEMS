@@ -16,6 +16,18 @@ to what a user notices, in a few lines; the details belong in the commit.
 
 ### Added
 
+- **A run in slices** (this fork, leonardbay/openEMS, from 2026-12-02):
+  `--max-seconds=S` or `--stop-at=TS` stops a run and saves its whole state
+  (`--checkpoint`, default `checkpoint.oems`, exit code 75); `--resume=FILE`
+  goes on from it in a new process, in the same folder, and the results equal
+  an unbroken run's. From Python: `Run(..., max_seconds=, stop_at=, resume=)`,
+  and `Stopped()` tells a stopped run (`Run()` returns as before). From Matlab/Octave:
+  `stopped = RunOpenEMS(Sim_Path, Sim_File, '--max-seconds=300')`, again with
+  `--resume=checkpoint.oems` while `stopped`. A slice that dies can simply be run
+  again: the resume cuts the probes' files back to their length at the save,
+  and refuses a folder without them. Every engine: basic, SSE, CPU and GPU
+  (HIP and the reference backend; Metal not yet), with time- and
+  frequency-domain dumps. See fork/RESUME.md.
 - **A GPU engine**, `--engine=gpu` (`engine='gpu'` from Python), for AMD and
   NVIDIA GPUs (HIP/CUDA) and on macOS (Metal), with Cartesian and cylindrical
   meshes and the usual extensions. `--gpu-device=N` picks one of the GPUs

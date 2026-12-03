@@ -54,6 +54,8 @@ int main(int argc, const char* argv[])
 		EC = FDTD.SetupFDTD();
 		if (EC) return EC;
 		FDTD.RunFDTD();
+		if (FDTD.Stopped())
+			return openEMS::EXIT_STOPPED;   // its state saved to be resumed
 	}
 	catch (const std::exception& e)
 	{

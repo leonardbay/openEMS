@@ -65,6 +65,8 @@ public:
 	virtual void DoPreVoltageUpdatesBox(const Engine_Box& box, unsigned int ts);
 	virtual void DoPostVoltageUpdatesBox(const Engine_Box& box, unsigned int ts);
 
+	virtual void GetState(StateList& state);
+
 protected:
 	template <typename EngType>
 	void DoPreVoltageUpdatesImpl(EngType* eng, const Engine_Box* box);

@@ -45,10 +45,15 @@ enum GPU_Hook {GPU_PRE, GPU_POST, GPU_APPLY};
   while the fields stay on the device. It works on the device data of the
   backend that created it, so Engine_GPU deletes it before that backend.
   */
+class StateList;
+
 class GPU_Extension
 {
 public:
 	virtual ~GPU_Extension() {}
+
+	//! Add the device state that changes during the run to \a state, for a checkpoint (see StateList); a stateless extension adds nothing
+	virtual void GetState(StateList& state) {(void)state;}
 
 	//! Hook \a h of the voltage (\a currents false) or current half step of timestep \a ts, as Engine_Extension::DoPreVoltageUpdates() to Apply2Current()
 	/*!
@@ -139,6 +144,10 @@ public:
 	virtual void* DeviceAlloc(size_t bytes, const void* host=NULL) = 0;
 	//! Copy \a bytes of the device memory \a dev to \a host, after the work so far (waits for it)
 	virtual void DeviceDownload(void* host, const void* dev, size_t bytes) = 0;
+	//! Copy \a bytes of \a host to the device memory \a dev, after the work so far (waits for it: \a host may go right after)
+	virtual void DeviceUpload(void* dev, const void* host, size_t bytes) {UNUSED(dev); UNUSED(host); UNUSED(bytes); throw std::logic_error("GPU_Backend " + GetName() + ": no upload");}
+	//! Add the device state that changes during the run to \a state, for a checkpoint (see StateList): the fields, the cell model's state, the device DFT sums, each read and written in the buffer in use then (the fused step swaps them)
+	virtual void GetState(StateList& state) {UNUSED(state); throw std::runtime_error("the GPU backend " + GetName() + " can't save its state for a checkpoint");}
 	//! The device voltages (false) or currents (true), ArrayNIJK layout
 	virtual float* DeviceField(bool currents) = 0;
 	//! The main voltage or current update on the cell model of the nodes in \a box: a tile of the temporal blocking, or the whole domain

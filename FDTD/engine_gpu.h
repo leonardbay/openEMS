@@ -72,6 +72,12 @@ public:
 	virtual void Init();
 	//! Free the device extensions before the backend they belong to
 	virtual void Reset();
+	//! The timestep of a resumed run; the host mirror reads the restored device fields again
+	virtual void SetNumberOfTimesteps(unsigned int ts);
+	//! The state for a checkpoint: the timestep, the backend's (fields, cell model, device DFT sums), each extension's on the host and on the device, the sub-grid's
+	virtual void GetState(StateList& state);
+	//! The layout and the backend's kind (HIP, reference, ...; not the device: a state resumes on another GPU)
+	virtual std::string GetStateLayout() const;
 
 	//! A batch of timesteps, the host mirror is brought up to date at its end
 	virtual bool IterateTS(unsigned int iterTS);

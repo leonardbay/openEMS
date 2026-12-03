@@ -16,6 +16,7 @@
 */
 
 #include "engine_ext_dispersive.h"
+#include "tools/checkpoint.h"
 #include "operator_ext_dispersive.h"
 #include "FDTD/engine_sse.h"
 
@@ -52,6 +53,20 @@ Engine_Ext_Dispersive::Engine_Ext_Dispersive(Operator_Ext_Dispersive* op_ext_dis
 	m_Index.resize(order);
 	for (int o=0;o<order;++o)
 		m_Index[o].SetList(m_Op_Ext_Disp->m_LM_Count[o], m_Op_Ext_Disp->m_LM_pos[o]);
+}
+
+void Engine_Ext_Dispersive::GetState(StateList& state)
+{
+	for (int o=0; o<m_Op_Ext_Disp->m_Order; ++o)
+		for (int n=0; n<3; ++n)
+		{
+			const size_t bytes = m_Op_Ext_Disp->m_LM_Count[o]*sizeof(FDTD_FLOAT);
+			const std::string at = std::to_string(o) + "." + std::to_string(n);
+			if (curr_ADE[o][n])
+				state.Add("curr_ADE." + at, curr_ADE[o][n], bytes);
+			if (volt_ADE[o][n])
+				state.Add("volt_ADE." + at, volt_ADE[o][n], bytes);
+		}
 }
 
 Engine_Ext_Dispersive::~Engine_Ext_Dispersive()

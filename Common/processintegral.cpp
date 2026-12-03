@@ -16,6 +16,7 @@
 */
 
 #include "processintegral.h"
+#include "tools/checkpoint.h"
 #include "Common/operator_base.h"
 #include <ctime>
 #include <iomanip>
@@ -52,6 +53,11 @@ void ProcessIntegral::InitProcess()
 	m_filename = m_Name;
 	OpenFile(m_filename);
 
+	for (int i=0;i<GetNumberOfIntegrals();++i)
+		m_FD_Results[i].assign(m_FD_Samples.size(), 0);
+	if (IsResuming())   // the file goes on from the slice before, with its header
+		return;
+
 	//write header
 	time_t rawTime;
 	time(&rawTime);
@@ -70,14 +76,15 @@ void ProcessIntegral::InitProcess()
 		file << "\t" << GetIntegralName(n);
 	}
 	file << endl;
+}
 
-	for (int i=0;i<GetNumberOfIntegrals();++i)
-	{
-		for (size_t n=0; n<m_FD_Samples.size(); ++n)
-		{
-			m_FD_Results[i].push_back(0);
-		}
-	}
+void ProcessIntegral::GetState(StateList& state)
+{
+	Processing::GetState(state);
+	if (!m_FD_Results)
+		return;
+	for (int i=0; i<GetNumberOfIntegrals(); ++i)
+		state.Add("FD_Results." + std::to_string(i), m_FD_Results[i].data(), m_FD_Results[i].size()*sizeof(double_complex));
 }
 
 void ProcessIntegral::FlushData()

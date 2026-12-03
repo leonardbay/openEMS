@@ -31,6 +31,14 @@ public:
 	virtual std::string GetProcessingName() const {return "time domain field dump";}
 
 	virtual void InitProcess();
+	//! A resumed run goes on in the HDF5 file of the slices before (a VTK dump is a file per timestep)
+	virtual bool KeepsFileOnResume() const {return true;}
+	//! Its place in its steps and the number of timesteps dumped
+	virtual void GetState(StateList& state);
+	//! The HDF5 file as at the save: the timesteps a slice that died after it wrote removed; refused with fewer than the state says
+	virtual bool ResumeFile(std::string& why);
+	//! The HDF5 file closed (written to the disk) before the state is saved; reopened by a later write
+	virtual void BeforeSave();
 
 	virtual int Process();
 
@@ -51,6 +59,7 @@ protected:
 	std::atomic<bool> m_AsyncFailed;   //!< a background write failed
 	bool m_Snapshots;   //!< the dumps may read field snapshots (see Engine_Interface_Base::PrepareSnapshotGather())
 	bool m_AsyncUsed;
+	unsigned int m_Dumped = 0;   //!< the timesteps dumped so far (in the state, see ResumeFile())
 };
 
 #endif // PROCESSFIELDS_TD_H

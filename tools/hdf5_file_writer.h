@@ -31,7 +31,10 @@
 class HDF5_File_Writer
 {
 public:
-	HDF5_File_Writer(std::string filename);
+	//! Create the file \a filename anew, or with \a create false use it as it is (the dump of a resumed run)
+	HDF5_File_Writer(std::string filename, bool create=true);
+	//! The datasets of \a group named by a number (a timestep): remove those above \a last; the number of those left, -1 if the file or group can't be opened
+	int PruneNumbered(std::string group, unsigned long long last, int* removed=NULL);
 	~HDF5_File_Writer();
 
 	//! Keep the file open between the writes (faster for many small writes), until Close() or the destruction
@@ -39,6 +42,8 @@ public:
 	  Other readers (e.g. h5py) must not open the file before Close(): they may not see all data.
 	  */
 	void SetKeepOpen(bool val);
+	//! With the file kept open: flush it to the disk after each write (a run in slices: a killed slice leaves a whole file)
+	void SetFlushEachWrite(bool val) {m_FlushEachWrite=val;}
 	//! Close the file if it is kept open, it is reopened by the next write
 	void Close();
 
@@ -81,6 +86,7 @@ protected:
 	std::string m_Group;
 	hid_t m_File;       //!< the open file if m_KeepOpen, else -1
 	bool m_KeepOpen;
+	bool m_FlushEachWrite;   //!< see SetFlushEachWrite()
 
 	//! Open the file (or return the kept one), close it again with CloseFile()
 	hid_t OpenFile();

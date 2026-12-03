@@ -40,6 +40,8 @@ public:
 
 	//! Wait for the samples summed from snapshots in the background
 	virtual void FinishAsync();
+	//! Its place in its steps and its frequency domain fields so far
+	virtual void GetState(StateList& state);
 
 protected:
 	virtual void DumpFDData();

@@ -20,6 +20,7 @@
 #include <stdexcept>
 
 #include "gpu_backend_reference.h"
+#include "tools/checkpoint.h"
 #include "operator.h"
 #include "gpu_cell_model.h"
 #include "kernels/ext_ops.h"
@@ -112,6 +113,20 @@ void* GPU_Backend_Reference::DeviceAlloc(size_t bytes, const void* host)
 void GPU_Backend_Reference::DeviceDownload(void* host, const void* dev, size_t bytes)
 {
 	std::memcpy(host, dev, bytes);
+}
+
+void GPU_Backend_Reference::DeviceUpload(void* dev, const void* host, size_t bytes)
+{
+	std::memcpy(dev, host, bytes);
+}
+
+void GPU_Backend_Reference::GetState(StateList& state)
+{
+	state.Add("volt", m_volt.data(), m_volt.bytes());
+	state.Add("curr", m_curr.data(), m_curr.bytes());
+	for (int f=0; f<2; ++f)
+		if (!m_State[f].empty())
+			state.Add("cell_state." + std::to_string(f), m_State[f].data(), m_State[f].size()*sizeof(float));
 }
 
 // as Engine_Interface_FDTD::CalcFastEnergy() on the host mirror, in the same order: the host mirror is stale during a batch

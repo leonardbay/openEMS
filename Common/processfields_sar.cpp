@@ -16,6 +16,7 @@
 */
 
 #include "processfields_sar.h"
+#include "tools/checkpoint.h"
 #include "operator_base.h"
 #include "tools/vtk_file_writer.h"
 #include "tools/hdf5_file_writer.h"
@@ -60,6 +61,14 @@ void ProcessFieldsSAR::SetOptResolution(double optRes, int dir)
 {
 	UNUSED(optRes);UNUSED(dir);
 	cerr << "ProcessFieldsSAR::SetOptResolution: Warning: Defining a sub-sampling for SAR calculation is not allowed!!! Skipped!" << endl;
+}
+
+void ProcessFieldsSAR::GetState(StateList& state)
+{
+	ProcessFieldsFD::GetState(state);
+	for (size_t n=0; n<m_J_FD_Fields.size(); ++n)
+		if (m_J_FD_Fields[n])
+			state.Add("J_FD_Field." + std::to_string(n), m_J_FD_Fields[n]->data(), m_J_FD_Fields[n]->bytes());
 }
 
 void ProcessFieldsSAR::InitProcess()

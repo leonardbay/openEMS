@@ -1,0 +1,35 @@
+# A build of this fork's working tree for the tests (fork/TESTING.md): CPU engines, the GPU engine (HIP built as CUDA
+# for sm_120: Blackwell, e.g. RTX 5080, 5090, PRO 6000), the reference GPU backend, the C++ tests and the Python
+# bindings in /opt/venv. CSXCAD and fparser at the commits the recorded results used (fork/TEST-RESULTS.md).
+#
+#   docker build -f fork/tools/Dockerfile.dev -t openems-dev .        (from the repository's root; a full clone)
+#
+# Other GPUs: --build-arg CUDA_ARCH="86;89;120" (Ampere, Ada, Blackwell).
+FROM nvidia/cuda:13.2.0-devel-ubuntu24.04
+ARG CSXCAD_REF=7a24c756a47a293ce9e451b38cca5a6670cf5a62
+ARG FPARSER_REF=4b9c845b449b520c4b8c5f23c74cd04820084f81
+ARG CUDA_ARCH=120
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends build-essential cmake git ca-certificates curl pkg-config \
+      libhdf5-dev libtinyxml-dev zlib1g-dev libboost-system-dev libboost-thread-dev libboost-date-time-dev \
+      libboost-serialization-dev libboost-chrono-dev libboost-program-options-dev \
+      python3-dev python3-venv && rm -rf /var/lib/apt/lists/*
+RUN cd /tmp && f=$(curl -s https://repo.radeon.com/rocm/apt/7.2.4/pool/main/h/hip-dev/ | grep -oE 'hip-dev_[^"<]*24.04_amd64.deb' | sort -u | tail -1) \
+    && curl -sO https://repo.radeon.com/rocm/apt/7.2.4/pool/main/h/hip-dev/$f && dpkg -x $f /tmp/hip && mkdir -p /opt/rocm \
+    && cp -r /tmp/hip/opt/rocm-*/include /opt/rocm/include && rm -rf /tmp/hip $f
+WORKDIR /src
+RUN git clone https://github.com/thliebig/fparser.git && git -C fparser checkout -q $FPARSER_REF \
+    && git clone https://github.com/thliebig/CSXCAD.git && git -C CSXCAD checkout -q $CSXCAD_REF
+RUN cmake -S fparser -B b/fparser -DCMAKE_INSTALL_PREFIX=/opt/openEMS && cmake --build b/fparser -j && cmake --install b/fparser
+RUN cmake -S CSXCAD -B b/CSXCAD -DCMAKE_INSTALL_PREFIX=/opt/openEMS -DFPARSER_ROOT_DIR=/opt/openEMS \
+    && cmake --build b/CSXCAD -j && cmake --install b/CSXCAD
+ENV CSXCAD_INSTALL_PATH=/opt/openEMS OPENEMS_INSTALL_PATH=/opt/openEMS LD_LIBRARY_PATH=/opt/openEMS/lib PATH=/opt/venv/bin:/opt/openEMS/bin:$PATH
+RUN python3 -m venv /opt/venv && pip install --no-cache-dir numpy cython setuptools wheel h5py matplotlib scipy \
+    && pip install --no-cache-dir --no-build-isolation ./CSXCAD/python
+COPY . /src/openEMS
+RUN cmake -S openEMS -B b/openEMS -DCMAKE_INSTALL_PREFIX=/opt/openEMS -DFPARSER_ROOT_DIR=/opt/openEMS -DCSXCAD_ROOT_DIR=/opt/openEMS \
+      -DOPENEMS_HIP_AS_CUDA=ON -DENABLE_HIP=ON -DCMAKE_CUDA_ARCHITECTURES=$CUDA_ARCH -DHIP_INCLUDE_DIR=/opt/rocm/include \
+      -DOPENEMS_BUILD_TESTS=ON 2>&1 | tee /tmp/cmake.log \
+    && grep -q "HIP GPU backend enabled as CUDA" /tmp/cmake.log \
+    && cmake --build b/openEMS -j && cmake --install b/openEMS
+RUN pip install --no-cache-dir --no-build-isolation ./openEMS/python && python -c "import CSXCAD, openEMS; print('bindings ok')"

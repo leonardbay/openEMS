@@ -33,6 +33,7 @@
 
 class Operator_Extension;
 class Engine;
+class StateList;
 
 //! Abstract base-class for all engine extensions
 class Engine_Extension
@@ -99,6 +100,11 @@ public:
 	virtual bool operator< (const Engine_Extension& other);
 
 	virtual std::string GetExtensionName() const;
+
+	//! Add this extension's state that changes during the run to \a state, for a checkpoint (see StateList); a stateless extension adds nothing
+	virtual void GetState(StateList& state) {(void)state;}
+	//! The part of that state the extension keeps on the host when the GPU engine runs it on the device (see GPU_Extension::GetState())
+	virtual void GetHostState(StateList& state) {(void)state;}
 
 protected:
 	Engine_Extension(Operator_Extension* op_ext);

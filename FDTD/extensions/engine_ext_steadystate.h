@@ -52,6 +52,10 @@ public:
 	  */
 	OPENEMS_EXPORT void CheckPeriod(unsigned int rel_pos, const std::function<double(size_t, unsigned int)>& record);
 
+	virtual void GetState(StateList& state);
+	//! On the GPU engine: the two values of the check, its records on the device
+	virtual void GetHostState(StateList& state);
+
 protected:
 	Operator_Ext_SteadyState* m_Op_SS;
 	double m_last_max_diff;

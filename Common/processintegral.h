@@ -30,6 +30,8 @@ public:
 	virtual ~ProcessIntegral();
 
 	virtual void InitProcess();
+	//! Its place in its steps and its frequency domain sums
+	virtual void GetState(StateList& state);
 
 	virtual std::string GetProcessingName() const = 0;
 

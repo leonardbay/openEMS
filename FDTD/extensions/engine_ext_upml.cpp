@@ -16,6 +16,7 @@
 */
 
 #include "engine_ext_upml.h"
+#include "tools/checkpoint.h"
 #include "operator_ext_upml.h"
 #include "FDTD/engine.h"
 #include "FDTD/engine_sse.h"
@@ -32,6 +33,12 @@ Engine_Ext_UPML::Engine_Ext_UPML(Operator_Ext_UPML* op_ext) : Engine_Extension(o
 	curr_flux.Init("curr_flux", m_Op_UPML->m_numLines);
 
 	SetNumberOfThreads(1);
+}
+
+void Engine_Ext_UPML::GetState(StateList& state)
+{
+	state.Add("volt_flux", volt_flux.data(), volt_flux.bytes());
+	state.Add("curr_flux", curr_flux.data(), curr_flux.bytes());
 }
 
 Engine_Ext_UPML::~Engine_Ext_UPML()

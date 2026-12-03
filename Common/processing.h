@@ -27,6 +27,7 @@ typedef std::complex<double> double_complex;
 constexpr double_complex I_UNIT(0.0, 1.0);
 
 #include <iostream>
+#include <cstdint>
 #include <fstream>
 #include <cmath>
 #include <string>
@@ -36,6 +37,7 @@ constexpr double_complex I_UNIT(0.0, 1.0);
 #include "Common/engine_interface_base.h"
 
 class Operator_Base;
+class StateList;
 
 class Processing
 {
@@ -80,6 +82,27 @@ public:
 	unsigned int GetFDInterval() const {return m_FD_Interval;}
 
 	bool CheckTimestep();
+	//! The timesteps to the next one this processing samples at, without sampling (-1: disabled)
+	int NextInterval() const {return GetNextInterval();}
+
+	//! Add this processing's state that changes during the run to \a state, for a checkpoint: its place in its steps, its frequency domain sums
+	virtual void GetState(StateList& state);
+	//! Whether this processing can go on in a resumed run, else why not
+	virtual bool Resumable(std::string& why) const {(void)why; return true;}
+	//! After a resumed state is loaded: this processing's file as long as it was when the state was saved
+	/*!
+	  Longer (a slice that died after the save it resumed from wrote more): cut back. Missing or shorter (not the
+	  folder of the slices before): false, with the reason in \a why.
+	  */
+	virtual bool ResumeFile(std::string& why);
+	//! Set for a resumed run, before the processings are set up: they append to their files instead of starting them anew
+	static void SetResuming(bool val) {s_Resuming=val;}
+	static bool IsResuming() {return s_Resuming;}
+	//! Set for a run in slices (stopped or resumed), before the processings are set up
+	static void SetSlicing(bool val) {s_Slicing=val;}
+	static bool IsSlicing() {return s_Slicing;}
+	//! Before the state is saved: what this processing keeps open written to the disk
+	virtual void BeforeSave() {}
 
 	//! Process data prior to the simulation run.
 	virtual void PreProcess() {};
@@ -182,6 +205,10 @@ protected:
 	std::string m_filename;
 
 	virtual void OpenFile(std::string outfile);
+
+	static bool s_Resuming;   //!< see SetResuming()
+	static bool s_Slicing;    //!< see SetSlicing()
+	uint64_t m_SavedLength = 0;   //!< the length of the file when the state was saved (see ResumeFile())
 };
 
 class ProcessingArray
@@ -219,6 +246,19 @@ public:
 	size_t GetNumberOfProcessings() const {return ProcessArray.size();}
 
 	Processing* GetProcessing(size_t number) {return ProcessArray.at(number);}
+
+	//! The timesteps to the next one any processing samples at, without sampling (as Process() returns)
+	int NextInterval() const;
+	//! Each processing's state, for a checkpoint (see Processing::GetState())
+	void GetState(StateList& state);
+	//! Whether every processing can go on in a resumed run, else why not
+	bool Resumable(std::string& why) const;
+	//! After a resumed state is loaded: every processing's file as long as it was at the save (see Processing::ResumeFile())
+	bool ResumeFiles(std::string& why);
+	//! Wait for what the processings still do in the background (before a checkpoint)
+	void FinishAsync();
+	//! Before the state is saved: each processing's open files written to the disk (see Processing::BeforeSave())
+	void BeforeSave();
 
 protected:
 	unsigned int maxInterval;

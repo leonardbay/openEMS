@@ -18,6 +18,7 @@
 #include <cmath>
 
 #include "engine_ext_steadystate.h"
+#include "tools/checkpoint.h"
 #include "operator_ext_steadystate.h"
 #include "FDTD/engine_sse.h"
 #include "FDTD/engine_interface_fdtd.h"
@@ -35,6 +36,19 @@ Engine_Ext_SteadyState::Engine_Ext_SteadyState(Operator_Ext_SteadyState* op_ext)
 	m_last_max_diff = 1;
 	last_total_energy = 0;
 	m_Eng_Interface = NULL;
+}
+
+void Engine_Ext_SteadyState::GetState(StateList& state)
+{
+	for (size_t n=0; n<m_E_records.size(); ++n)
+		state.Add("E_records." + std::to_string(n), m_E_records[n], m_Op_SS->m_TS_period*2*sizeof(double));
+	GetHostState(state);
+}
+
+void Engine_Ext_SteadyState::GetHostState(StateList& state)
+{
+	state.AddValue("last_max_diff", m_last_max_diff);
+	state.AddValue("last_total_energy", last_total_energy);
 }
 
 Engine_Ext_SteadyState::~Engine_Ext_SteadyState()

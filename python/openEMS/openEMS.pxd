@@ -63,6 +63,7 @@ cdef extern from "openEMS/openems.h":
 
         int SetupFDTD() nogil except +
         void RunFDTD()  nogil except +
+        bint Stopped()
 
         bool Write2XML(string file)
         bool ReadFromXML(string file)

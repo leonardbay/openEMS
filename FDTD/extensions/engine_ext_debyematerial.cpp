@@ -16,6 +16,7 @@
 */
 
 #include "engine_ext_debyematerial.h"
+#include "tools/checkpoint.h"
 #include "operator_ext_debyematerial.h"
 #include "FDTD/engine_sse.h"
 
@@ -44,6 +45,15 @@ Engine_Ext_DebyeMaterial::Engine_Ext_DebyeMaterial(Operator_Ext_DebyeMaterial* o
 		for (size_t i=0; i<count; ++i)
 			volt_pre_ADE[n][i] = 0.0;
 	}
+}
+
+void Engine_Ext_DebyeMaterial::GetState(StateList& state)
+{
+	Engine_Ext_Dispersive::GetState(state);
+	const size_t bytes = m_Op_Ext_Deb->m_LM_Count.at(0)*sizeof(FDTD_FLOAT);
+	for (int o=0; o<m_Op_Ext_Deb->m_PoleCount; ++o)
+		for (int n=0; n<3; ++n)
+			state.Add("volt_pole_ADE." + std::to_string(o) + "." + std::to_string(n), volt_pole_ADE[o][n], bytes);
 }
 
 Engine_Ext_DebyeMaterial::~Engine_Ext_DebyeMaterial()

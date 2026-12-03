@@ -18,6 +18,7 @@
 */
 
 #include "engine_ext_lumpedRLC.h"
+#include "tools/checkpoint.h"
 #include "operator_ext_lumpedRLC.h"
 
 #include "FDTD/engine_sse.h"
@@ -54,6 +55,19 @@ Engine_Ext_LumpedRLC::Engine_Ext_LumpedRLC(Operator_Ext_LumpedRLC* op_ext_RLC) :
 		}
 	}
 
+}
+
+void Engine_Ext_LumpedRLC::GetState(StateList& state)
+{
+	const size_t count = m_Op_Ext_RLC->RLC_count;
+	if (!count)
+		return;
+	state.Add("Il", v_Il, count*sizeof(FDTD_FLOAT));
+	for (unsigned int k=0; k<3; ++k)
+	{
+		state.Add("Vd." + std::to_string(k), v_Vdn[k], count*sizeof(FDTD_FLOAT));
+		state.Add("J." + std::to_string(k), v_Jn[k], count*sizeof(FDTD_FLOAT));
+	}
 }
 
 Engine_Ext_LumpedRLC::~Engine_Ext_LumpedRLC()

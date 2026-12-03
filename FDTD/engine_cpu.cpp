@@ -15,6 +15,7 @@
 *	along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
 #include "engine_cpu.h"
+#include "tools/checkpoint.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -80,6 +81,15 @@ Engine_CPU::Engine_CPU(const Operator* op) : Engine(op)
 	m_SplitAxis = 0;
 	m_MidAxis = 1;
 	m_Layout = "NIJK";
+}
+
+void Engine_CPU::GetFieldState(StateList& state)
+{
+	Engine::GetFieldState(state);
+	for (int f=0; f<2; ++f)
+		for (int n=0; n<3; ++n)
+			if (!m_State[f][n].empty())
+				state.Add("cell_state." + std::to_string(f) + "." + std::to_string(n), m_State[f][n].data(), m_State[f][n].size()*sizeof(float));
 }
 
 Engine_CPU::~Engine_CPU()

@@ -16,6 +16,7 @@
 */
 
 #include "gpu_ext.h"
+#include "tools/checkpoint.h"
 
 #include <algorithm>
 #include <cstring>
@@ -113,6 +114,14 @@ void GPU_PointList::Run(GPU_PointOp kind, const void* op, const Engine_Box& box,
 /***************************************************************************************************/
 
 //! Engine_Ext_Excitation on the device
+//! A device buffer of \a count floats in a checkpoint's state
+static void AddDeviceState(StateList& state, GPU_Backend* b, const std::string& name, float* dev, size_t count)
+{
+	char* const d = reinterpret_cast<char*>(dev);
+	state.AddRanges(name, count*sizeof(float), [b, d](void* host, size_t off, size_t n) {b->DeviceDownload(host, d + off, n);},
+	                                           [b, d](const void* host, size_t off, size_t n) {b->DeviceUpload(d + off, host, n);});
+}
+
 class GPU_Ext_Excitation : public GPU_Extension
 {
 public:
@@ -315,7 +324,7 @@ class GPU_Ext_LumpedRLC : public GPU_Extension
 public:
 	GPU_Ext_LumpedRLC(Operator_Ext_LumpedRLC* op, GPU_Backend* b, const unsigned int numLines[3]) : m_B(b)
 	{
-		const size_t count = op->RLC_count;
+		const size_t count = m_Count = op->RLC_count;
 		std::vector<uint64_t> flat(count);
 		std::set<uint64_t> edges;
 		for (size_t n=0; n<count; ++n)
@@ -355,6 +364,18 @@ public:
 	}
 	virtual bool MidStepNodes(std::vector<uint64_t>& volt, std::vector<uint64_t>&) const {volt.insert(volt.end(), m_Nodes.begin(), m_Nodes.end()); return true;}
 
+	virtual void GetState(StateList& state)
+	{
+		if (!m_Count)
+			return;
+		AddDeviceState(state, m_B, "Il", m_Op.Il, m_Count);
+		for (int r=0; r<3; ++r)
+		{
+			AddDeviceState(state, m_B, "Vd." + std::to_string(r), m_Vd[r], m_Count);
+			AddDeviceState(state, m_B, "J." + std::to_string(r), m_J[r], m_Count);
+		}
+	}
+
 protected:
 	// the rings hold timesteps ts, ts-1, ts-2 at [ts%3], [(ts+2)%3], [(ts+1)%3], see Engine_Ext_LumpedRLC
 	void Run(const Engine_Box& box, unsigned int ts, bool pre)
@@ -387,6 +408,7 @@ protected:
 	Op_LumpedRLC m_Op;
 	float* m_Vd[3];
 	float* m_J[3];
+	size_t m_Count = 0;
 };
 
 /***************************************************************************************************/
@@ -533,6 +555,9 @@ public:
 	virtual bool NeedsFlatStep(unsigned int ts) const {return m_EngExt->NeedsFlatStep(ts);}
 	virtual bool MidStepNodes(std::vector<uint64_t>&, std::vector<uint64_t>&) const {return true;}   // reads voltages only
 
+	//! the records on the device (the engine extension keeps its own values, Engine_Ext_SteadyState::GetState())
+	virtual void GetState(StateList& state) {AddDeviceState(state, m_B, "records", m_Op.records, m_Host.size());}
+
 protected:
 	void Record(const Engine_Box& box, unsigned int ts)
 	{
@@ -678,6 +703,22 @@ public:
 			for (const Order& o : m_Orders[f])
 				(f ? curr : volt).insert((f ? curr : volt).end(), o.nodes.begin(), o.nodes.end());
 		return true;
+	}
+
+	//! the ADE state of each order (and the Debye poles); the Debye pre-values are written and read within a half step
+	virtual void GetState(StateList& state)
+	{
+		for (int f=0; f<2; ++f)
+			for (size_t k=0; k<m_Orders[f].size(); ++k)
+			{
+				const Op_Dispersive& op = m_Orders[f][k].op;
+				const std::string at = std::to_string(f) + "." + std::to_string(k);
+				AddDeviceState(state, m_B, "ade." + at, op.ade, 3*(size_t)op.count);
+				if (op.lor)
+					AddDeviceState(state, m_B, "lor." + at, op.lor, 3*(size_t)op.count);
+				if (op.pole)
+					AddDeviceState(state, m_B, "pole." + at, op.pole, 3*(size_t)op.count*op.poles);
+			}
 	}
 
 protected:

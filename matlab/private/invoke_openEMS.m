@@ -1,7 +1,10 @@
-function invoke_openEMS( opts, logfile, silent )
-% function invoke_openEMS( opts, logfile, silent )
+function stopped = invoke_openEMS( opts, logfile, silent )
+% function stopped = invoke_openEMS( opts, logfile, silent )
 %
 % internal method to invoke openEMS, use RunOpenEMS instead
+%
+% stopped: true if openEMS stopped the run early and saved its state, to be
+% resumed (--max-seconds, --stop-at: exit code 75)
 %
 % See also RunOpenEMS
 %
@@ -36,9 +39,12 @@ end
 
 command = ['"' openEMS_bin '"' ' ' opts];
 
+rcfile = '';
 if ~silent
     if (isunix && nargin>1)
-        command = [command ' 2>&1 | tee "' logfile '"'];
+        % the exit code of a pipe is tee's: openEMS's goes to a file
+        rcfile = [tempname() '.rc'];
+        command = ['( ' command ' 2>&1; echo $? > "' rcfile '" ) | tee "' logfile '"'];
     end
 else
     command = [command ' > "' logfile '" 2>&1'];
@@ -46,6 +52,12 @@ end
 
 
 exitcode = system(command);
-if (exitcode~=0);
+% exit code 75 (EX_TEMPFAIL): a run stopped to be resumed, its state saved
+stopped = (exitcode == 75);
+if ~isempty(rcfile) && exist(rcfile, 'file')
+    stopped = (str2double(fileread(rcfile)) == 75);
+    delete(rcfile);
+end
+if (exitcode~=0) && ~stopped
 	error(['openEMS binary exited with error-code ' num2str(exitcode)]);
 end

@@ -22,6 +22,8 @@
 
 #include "hip_internal.h"
 #include "FDTD/kernels/ext_ops.h"
+#include "tools/checkpoint.h"
+#include <functional>
 
 template <typename Op>
 __global__ void run_points(Op op, uint64_t begin, uint64_t end, CM_PointFilter f)
@@ -61,6 +63,35 @@ void GPU_Backend_HIP::DeviceDownload(void* host, const void* dev, size_t bytes)
 {
 	HIP_Check(hipMemcpyAsync(host, dev, bytes, hipMemcpyDeviceToHost, d->Stream()), "download");
 	d->Flush();
+}
+
+void GPU_Backend_HIP::DeviceUpload(void* dev, const void* host, size_t bytes)
+{
+	HIP_Check(hipMemcpyAsync(dev, host, bytes, hipMemcpyHostToDevice, d->Stream()), "upload");
+	d->Flush();
+}
+
+void GPU_Backend_HIP::GetState(StateList& state)
+{
+	// each buffer as it is in use when the state is saved or restored: the fused step swaps
+	// the fields and the voltages' state with its second buffers
+	Impl* const impl = d;
+	GPU_Backend_HIP* const self = this;
+	auto add = [&](const std::string& name, size_t bytes, std::function<void*()> ptr)
+	{
+		state.AddRanges(name, bytes, [self, ptr](void* host, size_t off, size_t n) {self->DeviceDownload(host, (char*)ptr() + off, n);},
+		                             [self, ptr](const void* host, size_t off, size_t n) {self->DeviceUpload((char*)ptr() + off, host, n);});
+	};
+	const size_t field = 3*impl->numCells*sizeof(float);
+	add("volt", field, [impl]() {return (void*)impl->volt;});
+	add("curr", field, [impl]() {return (void*)impl->curr;});
+	for (int f=0; f<2; ++f)
+		if (impl->cm_state_size[f])
+			add("cell_state." + std::to_string(f), impl->cm_state_size[f]*sizeof(float), [impl, f]() {return (void*)impl->cm_field[f].state;});
+	for (size_t i=0; i<impl->field_dfts.size(); ++i)
+		if (impl->field_dfts[i].sums)
+			add("field_dft." + std::to_string(i), (size_t)impl->field_dfts[i].region.total*impl->field_dfts[i].count*sizeof(float2),
+			    [impl, i]() {return (void*)impl->field_dfts[i].sums;});
 }
 
 float* GPU_Backend_HIP::DeviceField(bool currents)

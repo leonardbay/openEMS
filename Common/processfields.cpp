@@ -163,20 +163,24 @@ void ProcessFields::InitProcess()
 	if (m_fileType==HDF5_FILETYPE)
 	{
 		delete m_HDF5_Dump_File;
-		m_HDF5_Dump_File = new HDF5_File_Writer(m_filename+".h5");
+		// a resumed run's time domain dump goes on in the file of the slices before, with its mesh
+		const bool keep = IsResuming() && KeepsFileOnResume();
+		m_HDF5_Dump_File = new HDF5_File_Writer(m_filename+".h5", !keep);
+		if (!keep)
+		{
+			#ifdef OUTPUT_IN_DRAWINGUNITS
+			double discScaling = 1;
+			#else
+			double discScaling = Op->GetGridDelta();
+			#endif
+			m_HDF5_Dump_File->WriteRectMesh(numLines,discLines,(int)m_Mesh_Type,discScaling);
 
-		#ifdef OUTPUT_IN_DRAWINGUNITS
-		double discScaling = 1;
-		#else
-		double discScaling = Op->GetGridDelta();
-		#endif
-		m_HDF5_Dump_File->WriteRectMesh(numLines,discLines,(int)m_Mesh_Type,discScaling);
-
-		m_HDF5_Dump_File->WriteAttribute("/", "openEMS_HDF5_version", OPENEMS_HDF5_VERSION);
-		m_HDF5_Dump_File->WriteAttribute("/", "dump_type", m_DumpType);
-		m_HDF5_Dump_File->WriteAttribute("/", "dual_mesh", m_dualMesh);
-		if ((m_DumpType!=SAR_RAW_DATA) && (g_settings.GetLegacyHDF5Dumps()))
-			m_HDF5_Dump_File->WriteAttribute("/", "legacy_fmt", true);
+			m_HDF5_Dump_File->WriteAttribute("/", "openEMS_HDF5_version", OPENEMS_HDF5_VERSION);
+			m_HDF5_Dump_File->WriteAttribute("/", "dump_type", m_DumpType);
+			m_HDF5_Dump_File->WriteAttribute("/", "dual_mesh", m_dualMesh);
+			if ((m_DumpType!=SAR_RAW_DATA) && (g_settings.GetLegacyHDF5Dumps()))
+				m_HDF5_Dump_File->WriteAttribute("/", "legacy_fmt", true);
+		}
 	}
 }
 

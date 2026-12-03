@@ -60,6 +60,10 @@ public:
 	virtual bool Parse_XML_FDTDSetup(TiXmlElement* openEMSxml);
 	virtual int SetupFDTD();
 	virtual void RunFDTD();
+	//! Whether the last RunFDTD() stopped early to be resumed (see SetMaxSeconds(), SetStopAt()), its state saved
+	bool Stopped() const {return m_Stopped;}
+	//! The exit code of the command line for a run that stopped early to be resumed (EX_TEMPFAIL: "try again later")
+	static const int EXIT_STOPPED = 75;
 
 	void Reset();
 	//! Free the operator, the engine and the processings of a simulation, the setup is kept (called at the end of RunFDTD())
@@ -80,6 +84,15 @@ public:
 	void SetTimeStep(double val) {m_TS=val;}
 	void SetTimeStepFactor(double val) {m_TS_fac=val;}
 	void SetMaxTime(double val) {m_maxTime=val;}
+
+	//! Stop after this many seconds of wall-clock time (at the end of a batch of timesteps), the state saved to be resumed (0: no limit)
+	void SetMaxSeconds(double val) {m_MaxSeconds=val;}
+	//! Stop at this timestep, the state saved to be resumed (0: no stop)
+	void SetStopAt(unsigned int val) {m_StopAt=val;}
+	//! Where a stopped run saves its state (default "checkpoint.oems" in the simulation folder)
+	void SetCheckpointFile(std::string val) {m_CheckpointFile=val;}
+	//! Resume from this saved state: the same simulation and build, in the folder with the files of the slices before
+	void SetResumeFile(std::string val) {m_ResumeFile=val;}
 
 	// used by Python binding when running as a shared library
 	void SetLibraryArguments(std::vector<std::string> allOptions);
@@ -160,6 +173,14 @@ protected:
 	bool m_debugBox, m_debugPEC, m_no_simulation;
 	bool m_exactEndCriteria;
 	bool m_MemoryCheck;   //!< see CheckMemory(), off with --no-memory-check
+	double m_MaxSeconds;             //!< see SetMaxSeconds()
+	unsigned int m_StopAt;           //!< see SetStopAt()
+	std::string m_CheckpointFile;    //!< see SetCheckpointFile()
+	std::string m_ResumeFile;        //!< see SetResumeFile()
+	bool m_Stopped;                  //!< see Stopped()
+	timeval m_SetupStart;            //!< when SetupFDTD() started: --max-seconds counts from here
+	//! What a saved state must match to be resumed: the build, the engine and its field layout, the mesh, the timestep, the excitation, the processings
+	std::string StateHeader();
 
 	double endCrit;
 	int m_OverSampling;

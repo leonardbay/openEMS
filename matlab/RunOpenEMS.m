@@ -1,5 +1,5 @@
-function RunOpenEMS(Sim_Path, Sim_File, opts, Settings)
-% function RunOpenEMS(Sim_Path, Sim_File, <opts, Settings>)
+function stopped = RunOpenEMS(Sim_Path, Sim_File, opts, Settings)
+% function stopped = RunOpenEMS(Sim_Path, Sim_File, <opts, Settings>)
 %
 % Run an openEMS simulation.
 %
@@ -26,6 +26,10 @@ function RunOpenEMS(Sim_Path, Sim_File, opts, Settings)
 %      --numThreads=<n>     Force use n threads (basic and multithreaded engine)
 %      --no-simulation      only run preprocessing; do not simulate
 %      --dump-statistics    dump simulation statistics to 'openEMS_run_stats.txt' and 'openEMS_stats.txt'
+%      --max-seconds=<s>    stop after s seconds and save the state, to be resumed (a run in slices)
+%      --stop-at=<ts>       stop at timestep ts and save the state, to be resumed
+%      --checkpoint=<file>  where the state is saved (default: checkpoint.oems)
+%      --resume=<file>      resume from a saved state, in the Sim_Path of the run before
 %
 %       Additional global arguments
 %      --showProbeDiscretization    Show probe discretization information
@@ -50,11 +54,22 @@ function RunOpenEMS(Sim_Path, Sim_File, opts, Settings)
 %     Settings.SSH.Putty.Path = '<path_to>\putty';
 %     Settings.SSH.Putty.Key = '<path_to>\putty_private_key.ppk';
 %
+% returns:
+% _ stopped: true if openEMS stopped early (--max-seconds, --stop-at) and saved
+%   its state: run it again with --resume in the same Sim_Path to go on
+%
 % example:
 %
 %     %create CSX and FDTD
 %     WriteOpenEMS('/tmp/path_to_run_in/myfile.xml', FDTD, CSX)
 %     RunOpenEMS('/tmp/path_to_run_in','myfile.xml','-v')
+%
+%     % in slices of at most 5 minutes, each one a process of its own
+%     opts = '--max-seconds=300';
+%     stopped = RunOpenEMS('/tmp/path_to_run_in', 'myfile.xml', opts);
+%     while stopped
+%         stopped = RunOpenEMS('/tmp/path_to_run_in', 'myfile.xml', [opts ' --resume=checkpoint.oems']);
+%     end
 %
 % See also WriteOpenEMS FindFreeSSH InitCSX InitFDTD
 %
@@ -65,6 +80,8 @@ function RunOpenEMS(Sim_Path, Sim_File, opts, Settings)
 if nargin < 2
     error 'specify the Sim_Path and Sim_file to simulate'
 end
+
+stopped = false;
 
 if nargin < 3
     opts = '';
@@ -139,13 +156,21 @@ if (enable_ssh)
     end
 
     %run openEMS (with log file if requested)
+    remote = [ssh_command ' ' ssh_options ' ' Settings.SSH.host ' "cd ' ssh_work_path ' && ' Settings.SSH.bin ' ' Sim_File ' ' opts '"'];
+    rcfile = '';
     if isfield(Settings,'LogFile') && isunix
-        append_unix = [' 2>&1 | tee ' Settings.LogFile];
-    else
-        append_unix = [];
+        % the exit code of a pipe is tee's: openEMS's goes to a file
+        rcfile = [tempname() '.rc'];
+        remote = ['( ' remote ' 2>&1; echo $? > "' rcfile '" ) | tee ' Settings.LogFile];
     end
-    status = system([ssh_command ' ' ssh_options ' ' Settings.SSH.host ' "cd ' ssh_work_path ' && ' Settings.SSH.bin ' ' Sim_File ' ' opts '"' append_unix]);
-    if (status~=0)
+    status = system(remote);
+    % exit code 75: a run stopped to be resumed, its state saved (and copied back below)
+    stopped = (status == 75);
+    if ~isempty(rcfile) && exist(rcfile, 'file')
+        stopped = (str2double(fileread(rcfile)) == 75);
+        delete(rcfile);
+    end
+    if (status~=0) && ~stopped
         disp(result);
         error('openEMS:RunOpenEMS','ssh openEMS failed!');
     end
@@ -168,13 +193,13 @@ if (enable_ssh)
 else
     args = ['"' Sim_File '" ' opts]
     if isfield(Settings,'LogFile') && isfield(Settings,'Silent')
-        invoke_openEMS(args,['"' Settings.LogFile '"'],Settings.Silent);
+        stopped = invoke_openEMS(args,['"' Settings.LogFile '"'],Settings.Silent);
     elseif isfield(Settings,'LogFile')
-        invoke_openEMS(args,['"' Settings.LogFile '"']);
+        stopped = invoke_openEMS(args,['"' Settings.LogFile '"']);
     elseif isfield(Settings,'Silent')
-        invoke_openEMS(args,[],Settings.Silent);
+        stopped = invoke_openEMS(args,[],Settings.Silent);
     else
-        invoke_openEMS(args);
+        stopped = invoke_openEMS(args);
     end
 end
 

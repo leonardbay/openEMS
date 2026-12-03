@@ -41,6 +41,8 @@ public:
 	virtual void Apply2VoltagesBox(const Engine_Box& box, unsigned int ts);
 	virtual void Apply2CurrentBox(const Engine_Box& box, unsigned int ts);
 
+	virtual void GetState(StateList& state);
+
 protected:
 	template <typename EngType>
 	void Apply2VoltagesImpl(EngType* eng, const Engine_Box* box);

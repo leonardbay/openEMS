@@ -27,6 +27,7 @@
 #include "tools/arraylib/array_nijk.h"
 
 class Engine_Extension;
+class StateList;
 class Engine_ThreadPool;
 class Engine_SubGridCoupling;
 
@@ -44,6 +45,11 @@ public:
 	virtual bool IterateTS(unsigned int iterTS);
 
 	virtual unsigned int GetNumberOfTimesteps() {return numTS;}
+	//! Set the timestep counter, of a resumed run (see GetState())
+	virtual void SetNumberOfTimesteps(unsigned int ts) {numTS = ts;}
+
+	//! Add the state that changes during the run to \a state, for a checkpoint: the timestep, the fields, each extension's and the sub-grid's
+	virtual void GetState(StateList& state);
 
 	//! The engine starts trying its variants (tiles, the flat sweep) at the start of the run; at --verbose "Engine: trials started"
 	void MarkTrialsStart();
@@ -111,6 +117,8 @@ public:
 	inline Engine_Extension* GetExtension(size_t nr) {return m_Eng_exts.at(nr);}
 
 	EngineType GetType() const {return m_type;}
+	//! The layout of the fields in the engine's state (see GetState())
+	virtual std::string GetStateLayout() const {return GetFieldLayout();}
 
 	//! The sums of the squared voltages and currents of the first numNodes[n] nodes in each direction, if the engine computes them itself (on the device, in its memory order); false: Engine_Interface_FDTD::CalcFastEnergy() does
 	virtual bool CalcFastEnergy(const unsigned int numNodes[3], double& E_energy, double& H_energy) const {(void)numNodes; (void)E_energy; (void)H_energy; return false;}
@@ -148,6 +156,8 @@ protected:
 
 	//! The memory layout of the fields (ArrayNIJK), allocated by Init()
 	virtual std::string GetFieldLayout() const {return "NIJK";}
+	//! The fields' part of GetState(), in the engine's own layout
+	virtual void GetFieldState(StateList& state);
 
 	// The steps of a half step: the extension hooks around the main update, called by
 	// Engine_ThreadPool (a friend), not from outside the engine

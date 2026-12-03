@@ -20,6 +20,7 @@
 #include "tools/vtk_file_writer.h"
 #include "tools/hdf5_file_writer.h"
 #include "async_dumps.h"
+#include "tools/checkpoint.h"
 #include <iomanip>
 #include <sstream>
 #include <string>
@@ -90,7 +91,50 @@ void ProcessFieldsTD::InitProcess()
 		m_HDF5_Dump_File->SetCurrentGroup("/FieldData/TD");
 		// a dataset every few timesteps: keep the file open, see PostProcess()
 		m_HDF5_Dump_File->SetKeepOpen(true);
+		// in slices: each dataset on the disk when written, so a killed slice leaves a file the retry can open
+		m_HDF5_Dump_File->SetFlushEachWrite(IsSlicing());
 	}
+}
+
+void ProcessFieldsTD::GetState(StateList& state)
+{
+	ProcessFields::GetState(state);
+	state.AddValue("dumped", m_Dumped);
+	// a dump that disabled itself (a failed write) stays disabled in the slices after
+	state.AddValue("enabled", Enabled);
+}
+
+void ProcessFieldsTD::BeforeSave()
+{
+	if (m_HDF5_Dump_File)
+		m_HDF5_Dump_File->Close();
+}
+
+bool ProcessFieldsTD::ResumeFile(std::string& why)
+{
+	if (!ProcessFields::ResumeFile(why))
+		return false;
+	if (!Enabled || !m_HDF5_Dump_File)
+		return true;
+	const unsigned int ts = m_Eng_Interface->GetNumberOfTimesteps();
+	int removed = 0;
+	const int left = m_HDF5_Dump_File->PruneNumbered("/FieldData/TD", ts, &removed);
+	if ((left>=0) && (removed>0))
+		cout << "RunFDTD: " << m_filename << ".h5: " << removed << " timestep(s) after " << ts
+		     << " removed (of a slice that didn't save)" << endl;
+	if (left != (int)m_Dumped)
+	{
+		ostringstream s;
+		s << "the time domain dump " << m_filename << ".h5 of the slices before ";
+		if (left<0)
+			s << "can't be opened, or the timesteps after the resumed one can't be removed";
+		else
+			s << "holds " << left << " of the " << m_Dumped << " timesteps dumped until timestep " << ts;
+		s << ": resume in the folder of the slices before";
+		why = s.str();
+		return false;
+	}
+	return true;
 }
 
 void ProcessFieldsTD::PostProcess()
@@ -110,6 +154,7 @@ int ProcessFieldsTD::Process()
 		return -1;
 	}
 	if (CheckTimestep()==false) return GetNextInterval();
+	++m_Dumped;
 
 	string filename = m_filename;
 

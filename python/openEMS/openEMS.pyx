@@ -588,9 +588,12 @@ cdef class openEMS:
 
     def _SetLibraryArguments(self, arguments):
         allOptions = []
-        integerOptions = ["verbose", "numthreads", "gpu-device"]
+        # numbers that may be 1 (not a switch)
+        integerOptions = ["verbose", "numthreads", "gpu-device", "max-seconds", "stop-at"]
 
         for key, val in arguments.items():
+            if val is None:
+                continue   # not given, e.g. resume=None for a first slice
             key = key.replace("_", "-")
             key = key.replace("setup-only", "no-simulation")
 
@@ -688,7 +691,24 @@ cdef class openEMS:
           for debugging
         * nativeFieldDumps (bool) - dump all fields using the native field
           components
+
+        A run in slices (each slice a process of its own, e.g. a job of fixed
+        length on a shared GPU):
+
+        * max_seconds (float) -- stop after this many seconds of wall-clock
+          time and save the state
+        * stop_at (int) -- stop at this timestep and save the state
+        * checkpoint (str) -- where the state is saved (default
+          ``checkpoint.oems`` in sim_path)
+        * resume (str) -- resume from a saved state: the same simulation and
+          openEMS build, in the sim_path of the slices before (so no cleanup)
+
+        Whether a run stopped early to be resumed: Stopped(). The return value
+        is upstream's: the setup's error code with setup_only or a failed
+        setup, else None.
         """
+        if kw.get('resume') and cleanup:
+            raise ValueError('Run: resume goes on in the sim_path of the slices before: cleanup would delete their files')
         # a relative sim_path would be resolved against itself after the chdir below
         sim_path = os.path.abspath(sim_path)
         if cleanup and os.path.exists(sim_path):
@@ -714,6 +734,14 @@ cdef class openEMS:
             return EC
         with nogil:
             self.thisptr.RunFDTD()
+
+    def Stopped(self):
+        """ Stopped()
+
+        Whether the last Run() stopped early to be resumed (max_seconds,
+        stop_at), its state saved: run it again with resume to go on.
+        """
+        return self.thisptr.Stopped()
 
     def SetAbort(self, val):
         self.thisptr.SetAbort(val)

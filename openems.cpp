@@ -53,6 +53,9 @@
 #include <hdf5.h>            // only for H5get_libversion()
 #include <boost/version.hpp> // only for BOOST_LIB_VERSION
 #include <zlib.h>
+#include "tools/checkpoint.h"
+#include <cmath>
+#include <stdexcept>
 
 //external libs
 #include "tinyxml.h"
@@ -93,6 +96,11 @@ openEMS::openEMS()
 	m_DumpStats = false;
 	m_exactEndCriteria = false;
 	m_MemoryCheck = true;
+	m_MaxSeconds = 0;
+	m_StopAt = 0;
+	m_CheckpointFile = "checkpoint.oems";
+	m_Stopped = false;
+	gettimeofday(&m_SetupStart, NULL);
 
 	m_engine = EngineType_SSE; //default engine type
 	m_engine_numThreads = 0;
@@ -371,6 +379,28 @@ void openEMS::collectCommandLineArguments()
 			"wall-clock time, so the run stops at the same timestep regardless of "
 			"machine speed/load; costs performance, useful mainly for engine/code "
 			"verification"
+		)
+		(
+			"max-seconds",
+			po::value<double>()->notifier([&](double val) {SetMaxSeconds(val);}),
+			"stop after this many seconds of wall-clock time since the setup started and "
+			"save the state, to be resumed with --resume (exit code 75)"
+		)
+		(
+			"stop-at",
+			po::value<unsigned int>()->notifier([&](unsigned int val) {SetStopAt(val);}),
+			"stop at this timestep and save the state, to be resumed with --resume (exit code 75)"
+		)
+		(
+			"checkpoint",
+			po::value<std::string>()->notifier([&](std::string val) {SetCheckpointFile(val);}),
+			"where a stopped run saves its state (default: checkpoint.oems)"
+		)
+		(
+			"resume",
+			po::value<std::string>()->notifier([&](std::string val) {SetResumeFile(val);}),
+			"resume from this saved state: the same simulation and build, in the "
+			"folder with the files of the run before"
 		);
 
 	// register our supported options to g_settings
@@ -391,6 +421,11 @@ void openEMS::showUsage()
 // used by Python binding when running as a shared library
 void openEMS::SetLibraryArguments(std::vector<std::string> allOptions)
 {
+	// per Run(): the slices' options of a Run() before don't carry over
+	m_MaxSeconds = 0;
+	m_StopAt = 0;
+	m_CheckpointFile = "checkpoint.oems";
+	m_ResumeFile.clear();
 	collectCommandLineArguments();
 	g_settings.parseLibraryArguments(allOptions);
 }
@@ -1329,6 +1364,8 @@ ContinuousStructure* openEMS::GetCSX() const
 
 int openEMS::SetupFDTD()
 {
+	gettimeofday(&m_SetupStart, NULL);
+	m_Stopped = false;   // of this run, also when its setup fails
 	// of a previous setup that was not run
 	FreeSimulation();
 
@@ -1478,8 +1515,13 @@ int openEMS::SetupFDTD()
 
 	if (!m_Exc->buildExcitationSignal(NrTS))
 		return 2;
-	m_Exc->DumpVoltageExcite("et");
-	m_Exc->DumpCurrentExcite("ht");
+	// a resumed run keeps the files of the slices before: these are the same in every slice, and a probe
+	// named et or ht writes its lines into the same file
+	if (m_ResumeFile.empty())
+	{
+		m_Exc->DumpVoltageExcite("et");
+		m_Exc->DumpCurrentExcite("ht");
+	}
 
 	timeval OpDoneTime;
 	gettimeofday(&OpDoneTime,NULL);
@@ -1625,13 +1667,76 @@ void openEMS::DumpFDOnRequest()
 //! Wall-clock time of a run (s) during which the end criteria is evaluated every Nyquist period, see RunFDTD()
 static const double EXACT_ENDCRIT_TIME = 60;
 
+// The colours CSXCAD gives a property without one are random (rand()): only for display, and another in a model
+// built again in the same process. Not part of the simulation a state belongs to.
+static void RemoveDisplayColors(TiXmlNode* node)
+{
+	TiXmlNode* child = node->FirstChild();
+	while (child)
+	{
+		TiXmlNode* next = child->NextSibling();
+		const std::string name = child->Value() ? child->Value() : "";
+		if (child->ToElement() && ((name=="FillColor") || (name=="EdgeColor")))
+			node->RemoveChild(child);
+		else
+			RemoveDisplayColors(child);
+		child = next;
+	}
+}
+
+std::string openEMS::StateHeader()
+{
+	std::ostringstream h;
+	h << std::setprecision(17);
+	h << "openEMS " << GIT_VERSION << "\n";
+
+	h << "engine " << (int)m_engine << " " << FDTD_Eng->GetStateLayout() << "\n";
+	h << "end criteria " << endCrit << (m_exactEndCriteria ? " exact" : "") << ", legacy HDF5 " << g_settings.GetLegacyHDF5Dumps() << "\n";
+	h << "lines";
+	uint64_t mesh = 1469598103934665603ULL;   // FNV-1a of the mesh lines
+	for (int n=0; n<3; ++n)
+	{
+		h << " " << FDTD_Op->GetNumberOfLines(n);
+		for (unsigned int i=0; i<FDTD_Op->GetNumberOfLines(n); ++i)
+		{
+			const double x = FDTD_Op->GetDiscLine(n, i);
+			const unsigned char* p = reinterpret_cast<const unsigned char*>(&x);
+			for (size_t k=0; k<sizeof(x); ++k)
+				mesh = (mesh ^ p[k]) * 1099511628211ULL;
+		}
+	}
+	h << "\nmesh " << std::hex << mesh << std::dec << "\n";
+	h << "timestep " << FDTD_Op->GetTimestep() << " of " << NrTS << "\n";
+	h << "excitation " << FDTD_Op->GetExcitationSignal()->GetLength() << "\n";
+	h << "processings " << PA->GetNumberOfProcessings();
+	for (size_t n=0; n<PA->GetNumberOfProcessings(); ++n)
+		h << " " << PA->GetProcessing(n)->GetName();
+	h << "\n";
+	// the simulation as its XML, a line per element: materials, lumped elements, excitation, probes, dumps, settings;
+	// a refusal names the first line that differs
+	TiXmlDocument doc;
+	if (Write2XML(&doc))
+	{
+		RemoveDisplayColors(&doc);
+		TiXmlPrinter printer;
+		doc.Accept(&printer);
+		h << "simulation:\n" << printer.CStr();
+	}
+	else
+		h << "simulation: (no XML)\n";
+	return h.str();
+}
+
 void openEMS::RunFDTD()
 {
+	m_Stopped = false;
 	if ((FDTD_Op==NULL) || (FDTD_Eng==NULL) || (PA==NULL))
 	{
 		cerr << "openEMS::RunFDTD: Error: no simulation is set up, run SetupFDTD() first!" << endl;
 		return;
 	}
+	const bool resuming = !m_ResumeFile.empty();
+	const bool slicing = (m_MaxSeconds>0) || (m_StopAt>0);
 
 	cout << "Running FDTD engine... this may take a while... grab a cup of coffee?!?" << endl;
 
@@ -1646,8 +1751,24 @@ void openEMS::RunFDTD()
 	PA->AddProcessing(ProcField);
 	double maxE=0,currE=0;
 
-	//init processings
-	PA->InitAll();
+	if (resuming)
+	{
+		// before any processing opens its file: a state that doesn't fit, or is damaged, leaves the folder as it was
+		std::string why;
+		if (!Checkpoint::CheckFile(m_ResumeFile, StateHeader(), why))
+			throw std::runtime_error("openEMS: can't resume: " + why);
+	}
+
+	//init processings: those of a resumed run go on with the files of the run before
+	{
+		// reset when InitAll() throws, too: a later run in the same process starts its files anew
+		struct Resuming
+		{
+			Resuming(bool on, bool slices) {Processing::SetResuming(on); Processing::SetSlicing(slices);}
+			~Resuming() {Processing::SetResuming(false); Processing::SetSlicing(false);}
+		} flag(resuming, resuming || slicing);
+		PA->InitAll();
+	}
 
 	//add all timesteps to end-crit field processing with max excite amplitude
 	unsigned int maxExcite = FDTD_Op->GetExcitationSignal()->GetMaxExcitationTimestep();
@@ -1665,7 +1786,7 @@ void openEMS::RunFDTD()
 		if (m_exactEndCriteria)
 			cout << "Exact-endcriteria: evaluating the end criteria every "
 				 << endCritInterval << " timestep(s) (this excitation's Nyquist rate)" << endl;
-		else if (g_settings.GetVerboseLevel()>0)
+		else if ((g_settings.GetVerboseLevel()>0) && !resuming)
 			cout << "Evaluating the end criteria every " << endCritInterval << " timestep(s) during the first "
 				 << EXACT_ENDCRIT_TIME << " s, with the progress report after that" << endl;
 		ProcField->SetProcessInterval(endCritInterval);
@@ -1682,19 +1803,87 @@ void openEMS::RunFDTD()
 	gettimeofday(&currTime,NULL);
 	timeval startTime = currTime;
 	timeval prevTime= currTime;
+	const timeval sliceStart = m_SetupStart;   // a slice's time: its setup too
 
-	if (m_DumpStats)
+	// The state a stopped run saves and a resumed run restores (fork/RESUME.md): the
+	// engine's, the processings' and this loop's. The run's elapsed time goes on.
+	StateList state;
+	double elapsed = 0;
+	double stepping = 0;   // the time spent stepping, in every slice: the run's time (setup, loads and saves left out)
+	if (resuming || slicing)
+	{
+		std::string why;
+		if (!PA->Resumable(why))
+			throw std::runtime_error("openEMS: this simulation can't be run in slices: " + why);
+		state.SetPrefix("engine/");
+		FDTD_Eng->GetState(state);
+		state.SetPrefix("processing/");
+		PA->GetState(state);
+		state.SetPrefix("run/");
+		state.AddValue("maxE", maxE);
+		state.AddValue("change", change);
+		state.AddValue("exactEndCrit", exactEndCrit);
+		state.AddValue("elapsed", elapsed);
+		state.AddValue("stepping", stepping);
+		state.SetPrefix("");
+	}
+	if (resuming)
+	{
+		std::string why;
+		if (!Checkpoint::Load(m_ResumeFile, StateHeader(), state, why))
+			throw std::runtime_error("openEMS: can't resume: " + why);
+		if (!PA->ResumeFiles(why))
+			throw std::runtime_error("openEMS: can't resume: " + why);
+		if (!exactEndCrit)
+			ProcField->ClearProcessInterval();
+		// the run's time goes on from the slices before
+		const double shifted = (double)startTime.tv_sec + 1e-6*(double)startTime.tv_usec - elapsed;
+		startTime.tv_sec = (decltype(startTime.tv_sec))std::floor(shifted);
+		startTime.tv_usec = (decltype(startTime.tv_usec))((shifted - std::floor(shifted))*1e6);
+		prevTS = currTS = FDTD_Eng->GetNumberOfTimesteps();
+		cout << "RunFDTD: resumed at timestep " << currTS << " from " << m_ResumeFile << ", after "
+			 << FormatTime((int)elapsed) << " of the run" << endl;
+	}
+
+	if (m_DumpStats && !resuming)
 		InitRunStatistics(OPENEMS_RUN_STAT_FILE);
 	m_FDDumpFile = true;
 	//*************** simulate ************//
 
 	PA->PreProcess();
-	int step=PA->Process();
-	if ((step<0) || (step>(int)NrTS)) step=NrTS;
+	timeval loopStart;
+	gettimeofday(&loopStart,NULL);
+	// a resumed run's timestep was processed by the slice before
+	int step = resuming ? PA->NextInterval() : PA->Process();
+	if ((step<0) || (step>(int)(NrTS - FDTD_Eng->GetNumberOfTimesteps()))) step=NrTS - FDTD_Eng->GetNumberOfTimesteps();
 	bool aborted = false;
+	bool progressed = false;   // this slice ran a batch: --max-seconds stops it only after one, so every slice makes progress
+	bool report = resuming;    // a resumed slice reports (and checks the end criteria) after its first batch, not 4 s later
+	std::string stopped;   // why the run stops early to be resumed, if it does
 	while ((FDTD_Eng->GetNumberOfTimesteps()<NrTS) && (change>endCrit) && !(aborted = CheckAbortCond()))
 	{
+		currTS = FDTD_Eng->GetNumberOfTimesteps();
+		if (m_StopAt && (currTS>=(int)m_StopAt) && !progressed && resuming)
+			throw std::runtime_error("openEMS: --stop-at " + std::to_string(m_StopAt) + " is at or before the resumed timestep "
+			                         + std::to_string(currTS) + ": nothing to run");
+		if (m_StopAt && (currTS>=(int)m_StopAt))
+		{
+			stopped = "(--stop-at)";
+			break;
+		}
+		gettimeofday(&currTime,NULL);
+		if (progressed && (m_MaxSeconds>0) && (CalcDiffTime(currTime,sliceStart)>=m_MaxSeconds))
+		{
+			ostringstream s;
+			s << "(--max-seconds " << m_MaxSeconds << ")";
+			stopped = s.str();
+			break;
+		}
+		if (m_StopAt && (step>(int)m_StopAt-currTS))
+			step = m_StopAt-currTS;
+
 		FDTD_Eng->IterateTS(step);
+		progressed = true;
 		step=PA->Process();
 		DumpFDOnRequest();
 
@@ -1725,8 +1914,9 @@ void openEMS::RunFDTD()
 			ProcField->ClearProcessInterval();
 		}
 
-		if (t_diff>4)
+		if ((t_diff>4) || report)
 		{
+			report = false;
 			t_run = CalcDiffTime(currTime,startTime);
 			speed = numCells*(currTS-prevTS)/t_diff;
 			// formatted on its own stream: fixed and setprecision on cout would stay set
@@ -1762,6 +1952,33 @@ void openEMS::RunFDTD()
 			FDTD_Eng->NextInterval(speed);
 		}
 	}
+
+	if (!stopped.empty())
+	{
+		// the state as it is now, the probes' files with all their lines so far
+		PA->FinishAsync();
+		PA->BeforeSave();
+		gettimeofday(&currTime,NULL);
+		elapsed = CalcDiffTime(currTime,startTime);
+		stepping += CalcDiffTime(currTime,loopStart);
+		std::string why;
+		if (!Checkpoint::Save(m_CheckpointFile, StateHeader(), state, why))
+			throw std::runtime_error("openEMS: can't save the state: " + why);
+		ostringstream line;   // on its own stream, as the progress line
+		line << "RunFDTD: stopped at timestep " << FDTD_Eng->GetNumberOfTimesteps() << " " << stopped << " (-"
+			 << setprecision(2) << std::fixed << fabs(10.0*log10(change)) << "dB) after " << FormatTime((int)elapsed)
+			 << " of the run, its state saved in " << m_CheckpointFile << " (" << setprecision(1)
+			 << state.TotalBytes()/1e6 << " MB): resume with --resume=" << m_CheckpointFile;
+		cout << line.str() << endl;
+		const double setup = CalcDiffTime(loopStart, sliceStart);
+		if ((m_MaxSeconds>0) && (setup>=m_MaxSeconds))
+			cerr << "RunFDTD: Warning: the setup took " << setup << " s, more than --max-seconds " << m_MaxSeconds
+			     << ": each slice runs a single batch of timesteps; give a slice more time" << endl;
+		FreeSimulation();
+		m_Stopped = true;
+		return;
+	}
+
 	// the decay reached, two decimals like the progress line
 	ostringstream decay;
 	decay << setprecision(2) << std::fixed << fabs(10.0*log10(change));
@@ -1784,6 +2001,11 @@ void openEMS::RunFDTD()
 
 	gettimeofday(&currTime,NULL);
 	t_diff = CalcDiffTime(currTime,startTime);
+	if (resuming || slicing)   // the time stepping, in every slice
+	{
+		stepping += CalcDiffTime(currTime,loopStart);
+		t_diff = stepping;
+	}
 
 	cout << "Time for " << FDTD_Eng->GetNumberOfTimesteps() << " iterations with " << FDTD_Op->GetNumberCells() << " cells : " << t_diff << " sec" << endl;
 	cout << "Speed: " << numCells*(double)FDTD_Eng->GetNumberOfTimesteps()/t_diff*1e-6 << " MCells/s " << endl;
@@ -1802,6 +2024,12 @@ void openEMS::RunFDTD()
 
 	//*************** postproc ************//
 	PA->PostProcess();
+	if (resuming || slicing)
+	{
+		remove((m_CheckpointFile + ".tmp").c_str());
+		if (resuming)
+			cout << "RunFDTD: the run is done; " << m_ResumeFile << " can go once its results are safe (a retry of the last slice resumes from it)" << endl;
+	}
 	// the final dumps answer a request still pending
 	m_FDDumpRequest = false;
 	if (m_FDDumpFile)

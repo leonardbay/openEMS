@@ -1,5 +1,8 @@
 # openEMS
 
+> **This is leonardbay's fork of [thliebig/openEMS](https://github.com/thliebig/openEMS), modified from 2026-12-02 on.**
+> What it changes and why: [FORK.md](FORK.md).
+
 **openEMS** is a free, open-source FDTD (Finite-Difference Time-Domain) electromagnetic field solver.
 It is the core simulation engine of the [openEMS-Project](https://github.com/thliebig/openEMS-Project)
 and is used together with [CSXCAD](https://github.com/thliebig/CSXCAD) for geometry and material description.

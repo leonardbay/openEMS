@@ -22,6 +22,8 @@
 #include <stdexcept>
 
 #include "engine_gpu.h"
+#include "tools/checkpoint.h"
+#include <cstring>
 #include "cell_model.h"
 #include "gpu_cell_model.h"
 #include "gpu_ext.h"
@@ -572,6 +574,47 @@ FDTD_FLOAT Engine_GPU::ReadStale(bool currents, unsigned int n, unsigned int x, 
 		self->VoltagesToHost();
 	field.full_this_batch = true;
 	return currents ? Engine::GetCurr(n, x, y, z) : Engine::GetVolt(n, x, y, z);
+}
+
+std::string Engine_GPU::GetStateLayout() const
+{
+	const std::string name = m_Backend ? m_Backend->GetName() : "none";
+	return Engine::GetStateLayout() + " " + name.substr(0, name.find(" ("));
+}
+
+void Engine_GPU::SetNumberOfTimesteps(unsigned int ts)
+{
+	numTS = ts;
+	MarkStale(m_StaleVolt);
+	MarkStale(m_StaleCurr);
+}
+
+void Engine_GPU::GetState(StateList& state)
+{
+	state.Add("numTS", sizeof(unsigned int),
+		[this](void* dst) {const unsigned int ts = GetNumberOfTimesteps(); memcpy(dst, &ts, sizeof(ts));},
+		[this](const void* src) {unsigned int ts; memcpy(&ts, src, sizeof(ts)); SetNumberOfTimesteps(ts);});
+	const std::string prefix = state.GetPrefix();
+	state.SetPrefix(prefix + "device/");
+	m_Backend->GetState(state);
+	// the device extensions are in the order of m_Eng_exts (Init()); an engine extension may keep values on the host (the steady state's)
+	for (size_t n=0; n<m_Eng_exts.size(); ++n)
+	{
+		const std::string ext = prefix + "ext" + std::to_string(n) + ":" + m_Eng_exts[n]->GetExtensionName() + "/";
+		state.SetPrefix(ext);
+		m_Eng_exts[n]->GetHostState(state);
+		if (n<m_GPU_exts.size())
+		{
+			state.SetPrefix(ext + "device/");
+			m_GPU_exts[n]->GetState(state);
+		}
+	}
+	if (m_SubGrid)
+	{
+		state.SetPrefix(prefix + "subgrid/");
+		m_SubGrid->GetState(state);
+	}
+	state.SetPrefix(prefix);
 }
 
 void Engine_GPU::MarkStale(StaleField& field)

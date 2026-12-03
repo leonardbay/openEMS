@@ -50,6 +50,9 @@ public:
 
 	virtual void SetSARAveragingMethod(std::string method) {m_SAR_method=method;}
 
+	//! Also its current density's frequency domain fields
+	virtual void GetState(StateList& state);
+
 protected:
 	virtual void DumpFDData();
 	//! With the cell conductivity the SAR only needs the E field: computed like an E field dump

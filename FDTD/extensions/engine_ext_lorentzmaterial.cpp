@@ -16,6 +16,7 @@
 */
 
 #include "engine_ext_lorentzmaterial.h"
+#include "tools/checkpoint.h"
 #include "operator_ext_lorentzmaterial.h"
 #include "FDTD/engine_sse.h"
 
@@ -52,6 +53,21 @@ Engine_Ext_LorentzMaterial::Engine_Ext_LorentzMaterial(Operator_Ext_LorentzMater
 				volt_Lor_ADE[o][n] = NULL;
 		}
 	}
+}
+
+void Engine_Ext_LorentzMaterial::GetState(StateList& state)
+{
+	Engine_Ext_Dispersive::GetState(state);
+	for (int o=0; o<m_Op_Ext_Lor->m_Order; ++o)
+		for (int n=0; n<3; ++n)
+		{
+			const size_t bytes = m_Op_Ext_Lor->m_LM_Count[o]*sizeof(FDTD_FLOAT);
+			const std::string at = std::to_string(o) + "." + std::to_string(n);
+			if (curr_Lor_ADE[o][n])
+				state.Add("curr_Lor_ADE." + at, curr_Lor_ADE[o][n], bytes);
+			if (volt_Lor_ADE[o][n])
+				state.Add("volt_Lor_ADE." + at, volt_Lor_ADE[o][n], bytes);
+		}
 }
 
 Engine_Ext_LorentzMaterial::~Engine_Ext_LorentzMaterial()

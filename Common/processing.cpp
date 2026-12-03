@@ -20,6 +20,12 @@
 #include "Common/operator_base.h"
 #include <algorithm>
 #include "processing.h"
+#include "tools/checkpoint.h"
+#include <cstring>
+#include <filesystem>
+#include <sstream>
+#include <stdexcept>
+#include <system_error>
 #include <climits>
 
 using namespace std;
@@ -237,12 +243,74 @@ void Processing::SetProcessStartStopTime(double start, double stop)
 	}
 }
 
+bool Processing::s_Resuming = false;
+bool Processing::s_Slicing = false;
+
+void Processing::GetState(StateList& state)
+{
+	state.AddValue("PS_pos", m_PS_pos);
+	state.AddValue("FD_SampleCount", m_FD_SampleCount);
+	// the length of its file (0: none), to resume with the file as it was then (ResumeFile())
+	state.Add("file_length", sizeof(uint64_t),
+		[this](void* dst)
+		{
+			uint64_t len = 0;
+			if (file.is_open())
+			{
+				file.flush();
+				std::error_code ec;
+				const uintmax_t size = std::filesystem::file_size(m_filename, ec);
+				if (ec)
+					throw std::runtime_error("openEMS: can't read the length of " + m_filename + " for the state: " + ec.message());
+				len = size;
+			}
+			memcpy(dst, &len, sizeof(len));
+		},
+		[this](const void* src) {memcpy(&m_SavedLength, src, sizeof(m_SavedLength));});
+}
+
+bool Processing::ResumeFile(std::string& why)
+{
+	if (!file.is_open())
+	{
+		if (m_SavedLength==0)
+			return true;
+		why = "the processing " + m_Name + " had a file when the state was saved, and has none now";
+		return false;
+	}
+	file.flush();
+	std::error_code ec;
+	const uintmax_t size = std::filesystem::file_size(m_filename, ec);
+	if (ec || (size < m_SavedLength))
+	{
+		ostringstream s;
+		s << "the file " << m_filename << " of the slices before is missing or shorter than when the state was saved ("
+		  << (ec ? 0 : size) << " of " << m_SavedLength << " bytes): resume in the folder of the slices before";
+		why = s.str();
+		return false;
+	}
+	if (size > m_SavedLength)
+	{
+		// a slice that resumed from this state wrote more before it died: its lines go, this one writes them again
+		std::filesystem::resize_file(m_filename, m_SavedLength, ec);
+		if (ec)
+		{
+			why = "can't cut " + m_filename + " back to its length at the save: " + ec.message();
+			return false;
+		}
+		cout << "RunFDTD: " << m_filename << " cut back to its " << m_SavedLength << " bytes at the save ("
+		     << (size - m_SavedLength) << " bytes of a slice that didn't save)" << endl;
+	}
+	return true;
+}
+
 void Processing::OpenFile( string outfile )
 {
 	if (file.is_open())
 		file.close();
 
-	file.open( outfile.c_str() );
+	// a resumed run goes on with the file of the slices before
+	file.open( outfile.c_str(), s_Resuming ? (ios_base::out | ios_base::app) : ios_base::out );
 	if (!file.is_open())
 		cerr << "Can't open file: " << outfile << endl;
 
@@ -375,6 +443,55 @@ int ProcessingArray::Process()
 			nextProcess=step;
 	}
 	return nextProcess;
+}
+
+int ProcessingArray::NextInterval() const
+{
+	int nextProcess=maxInterval;
+	for (size_t i=0; i<ProcessArray.size(); ++i)
+	{
+		int step = ProcessArray.at(i)->NextInterval();
+		if ((step>0) && (step<nextProcess))
+			nextProcess=step;
+	}
+	return nextProcess;
+}
+
+void ProcessingArray::GetState(StateList& state)
+{
+	const std::string prefix = state.GetPrefix();
+	for (size_t i=0; i<ProcessArray.size(); ++i)
+	{
+		state.SetPrefix(prefix + "proc" + std::to_string(i) + ":" + ProcessArray.at(i)->GetName() + "/");
+		ProcessArray.at(i)->GetState(state);
+	}
+	state.SetPrefix(prefix);
+}
+
+bool ProcessingArray::Resumable(std::string& why) const
+{
+	for (size_t i=0; i<ProcessArray.size(); ++i)
+		if (!ProcessArray.at(i)->Resumable(why))
+			return false;
+	return true;
+}
+
+bool ProcessingArray::ResumeFiles(std::string& why)
+{
+	for (size_t i=0; i<ProcessArray.size(); ++i)
+		if (!ProcessArray.at(i)->ResumeFile(why))
+			return false;
+	return true;
+}
+
+void ProcessingArray::BeforeSave()
+{
+	for (size_t i=0; i<ProcessArray.size(); ++i) ProcessArray.at(i)->BeforeSave();
+}
+
+void ProcessingArray::FinishAsync()
+{
+	for (size_t i=0; i<ProcessArray.size(); ++i) ProcessArray.at(i)->FinishAsync();
 }
 
 void ProcessingArray::PostProcess()

@@ -82,6 +82,7 @@ public:
 	}
 
 protected:
+	virtual void GetFieldState(StateList& state);
 	Engine_sse(const Operator* op);
 
 	using Engine::UpdateVoltages;   // the box variants of Engine

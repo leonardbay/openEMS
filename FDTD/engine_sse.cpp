@@ -16,6 +16,7 @@
 */
 
 #include "engine_sse.h"
+#include "tools/checkpoint.h"
 
 // enable AltiVec mode on ppc64le in GCC's emmintrin.h
 #include <boost/predef.h>
@@ -72,6 +73,13 @@ void Engine_sse::Init()
 	f4_curr_ptr = new ArrayLib::ArrayENG<f4vector>(
 		"f4_curr", {numLines[0], numLines[1], numVectors}
 	);
+}
+
+void Engine_sse::GetFieldState(StateList& state)
+{
+	// the padding lanes past the last z line stay 0, so the arrays as they are
+	state.Add("f4_volt", f4_volt_ptr->data(), f4_volt_ptr->bytes());
+	state.Add("f4_curr", f4_curr_ptr->data(), f4_curr_ptr->bytes());
 }
 
 void Engine_sse::Reset()

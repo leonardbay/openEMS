@@ -45,6 +45,8 @@ public:
 	virtual std::string GetProcessingName() const {return "common field processing";}
 
 	virtual void InitProcess();
+	//! Whether a resumed run goes on with the dump file of the slices before (time domain), instead of a new one
+	virtual bool KeepsFileOnResume() const {return false;}
 
 	virtual void DefineStartStopCoord(double* dstart, double* dstop);
 

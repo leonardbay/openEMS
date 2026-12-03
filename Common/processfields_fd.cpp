@@ -16,6 +16,7 @@
 */
 
 #include "processfields_fd.h"
+#include "tools/checkpoint.h"
 #include "Common/operator_base.h"
 #include "tools/vtk_file_writer.h"
 #include "tools/hdf5_file_writer.h"
@@ -42,6 +43,16 @@ ProcessFieldsFD::~ProcessFieldsFD()
 		delete m_FD_Fields.at(n);
 	}
 	m_FD_Fields.clear();
+}
+
+void ProcessFieldsFD::GetState(StateList& state)
+{
+	Processing::GetState(state);
+	if (m_FieldDFT>=0)   // the engine keeps the sums (its state has them); m_FD_Fields is written from them at the end
+		return;
+	for (size_t n=0; n<m_FD_Fields.size(); ++n)
+		if (m_FD_Fields[n])
+			state.Add("FD_Field." + std::to_string(n), m_FD_Fields[n]->data(), m_FD_Fields[n]->bytes());
 }
 
 void ProcessFieldsFD::InitProcess()

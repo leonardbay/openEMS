@@ -21,6 +21,10 @@ backend-path = ["bootstrap"]
 [tool.setuptools_scm]
 root = "../"
 version_scheme = "no-guess-dev"
+# Only upstream's version tags (v0.37.0, ...): a release tag of this fork
+# (fork-v0.37.0-88-gc4f1f50) is not a Python version and would stop the build.
+# The older key name, which setuptools_scm 8.0 to 10 all read.
+git_describe_command = "git describe --dirty --tags --long --match v[0-9]*"
 
 # Make sure the following line can be understood by the brute-force
 # parser in setup.py, which finds "fallback_version" and reads everything
@@ -56,5 +60,5 @@ classifiers = [
 [project.urls]
 Homepage = "https://openems.de"
 Documentation = "https://docs.openems.de"
-Repository = "https://github.com/thliebig/openEMS.git"
-"Bug Tracker" = "https://github.com/thliebig/openEMS/issues"
+Repository = "https://github.com/leonardbay/openEMS.git"
+"Bug Tracker" = "https://github.com/leonardbay/openEMS/issues"

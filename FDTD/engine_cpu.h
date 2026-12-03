@@ -91,6 +91,8 @@ public:
 	unsigned int SetupThreads() const {return (m_numThreads>0) ? m_numThreads : DefaultThreads();}
 
 protected:
+	//! The fields in this engine's layout, and the cell model's state (the fused UPML and dispersive materials)
+	virtual void GetFieldState(StateList& state);
 	Engine_CPU(const Operator* op);
 
 	using Engine::UpdateVoltages;   // the x ranges of the basic kernels: never called here, the box updates are overridden
@@ -116,6 +118,8 @@ protected:
 	virtual unsigned int DefaultThreads() const;
 
 	virtual std::string GetFieldLayout() const {return m_Layout;}
+	//! The layout and the kernels' instruction set: both change the bits of the state
+	virtual std::string GetStateLayout() const {return m_Layout + " " + m_ISA;}
 
 	//! the axes and the layout: the model's fast axis, the constraints of the box plans, OPENEMS_CPU_FAST_AXIS=x|y|z
 	void ChooseLayout();

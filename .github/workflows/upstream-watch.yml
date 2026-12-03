@@ -1,0 +1,79 @@
+# This fork's watch on upstream (thliebig/openEMS): once a week, and on demand, it compares upstream's master with the
+# upstream version this fork's release is based on. When upstream has moved on, it opens an issue (or updates the open
+# one) listing the new commits, the latest upstream version, whether they would merge cleanly with the fork's change,
+# and which of them touch files the fork changes. It never merges or pushes anything.
+name: Upstream watch
+
+on:
+  schedule:
+    - cron: '23 6 * * 1'   # Mondays, 06:23 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  watch:
+    if: github.repository == 'leonardbay/openEMS'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Compare with upstream
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git remote add upstream https://github.com/thliebig/openEMS.git
+          git fetch --quiet --tags upstream master
+          base=$(git merge-base HEAD upstream/master)
+          n=$(git rev-list --count "$base..upstream/master")
+          ours=$(git describe --tags --always "$base")
+          theirs=$(git describe --tags --always upstream/master)
+          release=$(git describe --tags --abbrev=0 upstream/master)
+          base_release=$(git describe --tags --abbrev=0 "$base")
+          echo "fork based on $ours; upstream at $theirs: $n new commit(s)"
+          if [ "$n" = 0 ]; then exit 0; fi
+
+          changed=$(git diff --name-only "$base" HEAD | sort)
+          touched=$(git diff --name-only "$base" upstream/master | sort)
+          overlap=$(comm -12 <(echo "$changed") <(echo "$touched") || true)
+          if git -c user.name=watch -c user.email=watch@invalid merge --no-commit --no-ff upstream/master > /dev/null 2>&1; then
+            merge="They merge cleanly with this fork's change."
+            conflicts=""
+          else
+            merge="They **conflict** with this fork's change."
+            conflicts=$(git diff --name-only --diff-filter=U || true)
+          fi
+          git merge --abort > /dev/null 2>&1 || git reset --quiet --hard HEAD
+
+          {
+            echo "Upstream's master is at \`$theirs\`; this fork's release is based on \`$ours\`."
+            echo "A fork release on upstream's master as it is now would be \`fork-$theirs\`."
+            if [ "$release" != "$base_release" ]; then
+              echo "Upstream has released \`$release\` since this fork's base: a fork release following it would be \`fork-$release\`."
+            fi
+            echo
+            echo "**$n new upstream commit(s).** $merge"
+            if [ -n "$conflicts" ]; then
+              echo; echo "Conflicting files:"; echo "$conflicts" | sed 's/^/- `/; s/$/`/'
+            fi
+            if [ -n "$overlap" ]; then
+              echo; echo "Files changed by both upstream and this fork (review these first):"
+              echo "$overlap" | sed 's/^/- `/; s/$/`/'
+            fi
+            echo; echo "New upstream commits:"; echo
+            git log -n 200 --format='- [`%h`](https://github.com/thliebig/openEMS/commit/%H) %s (%as)' "$base..upstream/master"
+          } > body.md
+
+          gh label create upstream --color 0E8A16 --description "Upstream changes to review" --force > /dev/null
+          title="Upstream: $n new commit(s) since $ours"
+          issue=$(gh issue list --label upstream --state open --json number --jq '.[0].number // empty')
+          if [ -n "$issue" ]; then
+            gh issue edit "$issue" --title "$title" --body-file body.md
+          else
+            gh issue create --label upstream --title "$title" --body-file body.md
+          fi

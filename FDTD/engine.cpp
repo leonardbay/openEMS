@@ -20,6 +20,8 @@
 #include <chrono>
 
 #include "engine.h"
+#include "tools/checkpoint.h"
+#include <cstring>
 #include "extensions/engine_extension.h"
 #include "extensions/operator_extension.h"
 #include "engine_threadpool.h"
@@ -144,6 +146,34 @@ void Engine::SortExtensionByPriority()
 		for (size_t n=0; n<m_Eng_exts.size(); ++n)
 			cout << " #" << n << ": " << m_Eng_exts.at(n)->GetExtensionName() << " (" << m_Eng_exts.at(n)->GetPriority() << ")" << endl;
 	}
+}
+
+void Engine::GetState(StateList& state)
+{
+	state.Add("numTS", sizeof(unsigned int),
+		[this](void* dst) {const unsigned int ts = GetNumberOfTimesteps(); memcpy(dst, &ts, sizeof(ts));},
+		[this](const void* src) {unsigned int ts; memcpy(&ts, src, sizeof(ts)); SetNumberOfTimesteps(ts);});
+	GetFieldState(state);
+	const std::string prefix = state.GetPrefix();
+	for (size_t n=0; n<m_Eng_exts.size(); ++n)
+	{
+		state.SetPrefix(prefix + "ext" + std::to_string(n) + ":" + m_Eng_exts[n]->GetExtensionName() + "/");
+		m_Eng_exts[n]->GetState(state);
+	}
+	if (m_SubGrid)
+	{
+		state.SetPrefix(prefix + "subgrid/");
+		m_SubGrid->GetState(state);
+	}
+	state.SetPrefix(prefix);
+}
+
+void Engine::GetFieldState(StateList& state)
+{
+	if (volt_ptr)
+		state.Add("volt", volt_ptr->data(), volt_ptr->bytes());
+	if (curr_ptr)
+		state.Add("curr", curr_ptr->data(), curr_ptr->bytes());
 }
 
 void Engine::Reset()
