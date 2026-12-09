@@ -23,8 +23,9 @@ end of each section; dates are UTC.
   its development are numbered in order: build 1 (the CPU engines), 2 (the GPU engine), 3 (the probe files on resume,
   D6/D7), 4 (the first review's fixes, resumable time-domain dumps), 5 (E1 and M2's first battery), 6 to 9 (the fixes the
   tests found, each named where it was found), 10 (the final review's fixes), 11, 12 (the code as vetted by A1-A4 and
-  E2) and 13 (the Matlab layer and the header's colours, H2). Build 13's code is this release's code,
-  fork-v0.37.0-88-gc4f1f50: only the documents and test tools changed after it.
+  E2) and 13 (the Matlab layer and the header's colours, H2). Build 13's code is the first release's code,
+  fork-v0.37.0-88-gc4f1f50: only the documents and test tools changed after it. Build 14 is build 13's code merged
+  with upstream's `39529db`, which changes no C++: the code of fork-v0.37.0-91-g39529db.
 
 ## Engines and where they ran
 
@@ -559,6 +560,21 @@ model in Python and running it through the bindings (`Run(max_seconds=…, resum
 - Matlab's `RunOpenEMS` raised an error on a stopped slice (H2). It returns `stopped`.
 - A model built again in the same process was refused over CSXCAD's random display colours (H2's new tests). The
   header leaves them out.
+
+### The second release: build 14 (fork-v0.37.0-91-g39529db, M1, 12-09)
+
+Build 13 merged with upstream's three commits since `c4f1f50`: the Python module refuses CSXCAD's self-contained
+package (the wheel on PyPI), matplotlib no longer comes with it, and upstream's CI installs Cython 3 where a
+distribution ships an older one. None of them changes the C++ or any part of the state a run saves, so the tests
+repeat A1 and B1's small board rather than the whole battery.
+
+| Test | Result |
+|---|---|
+| A1: `ctest` | 3 of 3 pass |
+| A1: the Python unit tests | 326 OK, 1 skipped: upstream's 320 and the 6 of `test_resume.py` |
+| A1: `run_testsuite.py --unittests --engine=sse` | 39 pass, as on build 13 (`Resume_Slices` and `test_resume` included) |
+| B1's small board (fork/tools/resume_test.py): unbroken against slices | equal bit for bit on `sse`, `cpu` and `gpu` (M1's RTX 5080) |
+| upstream's new check: the Python module next to a self-contained CSXCAD | refused, with upstream's message |
 
 ## Incidents
 

@@ -25,6 +25,8 @@ jobs:
       - name: Compare with upstream
         env:
           GH_TOKEN: ${{ github.token }}
+          # gh would otherwise act on the remote named "upstream" (thliebig/openEMS), not on this fork.
+          GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           git remote add upstream https://github.com/thliebig/openEMS.git

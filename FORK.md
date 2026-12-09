@@ -139,7 +139,7 @@ Every claim above is tested. The plan, with each test's pass criterion and its s
 
 ## Status
 
-This release: **fork-v0.37.0-88-gc4f1f50**, upstream's master at `c4f1f50` (v0.37.0-88-gc4f1f50) with this change,
+This release: **fork-v0.37.0-91-g39529db**, upstream's master at `39529db` (v0.37.0-91-g39529db) with this change,
 complete and tested. `openEMS --version` names the release it was built from. The design and the state a run keeps:
 [fork/RESUME.md](fork/RESUME.md), [fork/state-inventory.md](fork/state-inventory.md). The test tools:
 [fork/tools](fork/tools). The change in short: [CHANGELOG.md](CHANGELOG.md) under `Unreleased`.
@@ -150,6 +150,11 @@ Each release of this fork is named `fork-` and the upstream version it is based 
 on top of that upstream version, each later one a merge of the new upstream version with the change, carried over and
 tested again. The Python package takes its version from upstream's tags only (`v…`): a release tag
 of the fork is not a Python version number.
+
+- `fork-v0.37.0-88-gc4f1f50` (2026-12-03): the first.
+- `fork-v0.37.0-91-g39529db` (2026-12-09): upstream's three commits since (the Python module refuses CSXCAD's
+  self-contained package from PyPI; matplotlib no longer comes with it; Cython 3 in upstream's CI) and a fix to this
+  fork's upstream watch. Upstream's later work is listed by the watch and comes in a later release.
 
 ## Licence
 
