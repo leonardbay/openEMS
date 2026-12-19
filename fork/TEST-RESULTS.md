@@ -17,7 +17,7 @@ end of each section; dates are UTC.
 - Windows 11, WSL2 (kernel 6.18.58.1), Docker 29.9.3; every build and test in a throwaway container.
 - Image: `nvidia/cuda:13.2.0-devel-ubuntu24.04`, CUDA 13.2 (nvcc V13.2.51), HIP headers of ROCm 7.2.4, the GPU engine built
   as HIP on CUDA for sm_120 (`-DOPENEMS_HIP_AS_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=120`), Python 3.12.3, CSXCAD and fparser
-  at their master of 2026-12-02. The Dockerfile: the build of the fork's working tree with `-DOPENEMS_BUILD_TESTS=ON`.
+  at their master of 2026-12-02 (from build 16 on, CSXCAD `ff72b26` of 2026-12-18). The Dockerfile: the build of the fork's working tree with `-DOPENEMS_BUILD_TESTS=ON`.
 - Octave 8.4.0 (Ubuntu 24.04's `octave` and `octave-dev`) in a layer on the dev image, for A5 and H2.
 - Builds: base is upstream's master as forked (`c4f1f50`, v0.37.0-88-gc4f1f50), unchanged. The fork's builds during
   its development are numbered in order: build 1 (the CPU engines), 2 (the GPU engine), 3 (the probe files on resume,
@@ -25,7 +25,9 @@ end of each section; dates are UTC.
   tests found, each named where it was found), 10 (the final review's fixes), 11, 12 (the code as vetted by A1-A4 and
   E2) and 13 (the Matlab layer and the header's colours, H2). Build 13's code is the first release's code,
   fork-v0.37.0-88-gc4f1f50: only the documents and test tools changed after it. Build 14 is build 13's code merged
-  with upstream's `39529db`, which changes no C++: the code of fork-v0.37.0-91-g39529db.
+  with upstream's `39529db`, which changes no C++: the code of fork-v0.37.0-91-g39529db. Build 15 is build 14 merged
+  with upstream's nine commits up to `6890c3a`, with the SYCL backend's state added; build 16 is build 15 merged with
+  upstream's two commits up to `37022fc`: the code of fork-v0.37.0-102-g37022fc.
 
 ## Engines and where they ran
 
@@ -575,6 +577,39 @@ repeat A1 and B1's small board rather than the whole battery.
 | A1: `run_testsuite.py --unittests --engine=sse` | 39 pass, as on build 13 (`Resume_Slices` and `test_resume` included) |
 | B1's small board (fork/tools/resume_test.py): unbroken against slices | equal bit for bit on `sse`, `cpu` and `gpu` (M1's RTX 5080) |
 | upstream's new check: the Python module next to a self-contained CSXCAD | refused, with upstream's message |
+
+### The third release: builds 15 and 16 (fork-v0.37.0-102-g37022fc, M1, 12-11 and 12-19)
+
+Build 15 (12-11): build 14 merged with upstream's nine commits up to `6890c3a`: the SYCL backend for Intel GPUs (with
+its fixes and CI), the memory check flag moved into openEMS's global settings (the one conflict, beside this fork's
+members in openems.cpp/.h), the conducting sheet's fallback to PEC reported once, and nf2ff's changes (a
+post-processing tool, no run state). The state review: the SYCL backend holds the HIP backend's device state under the
+same names, so it takes the HIP backend's `GetState()` and `DeviceUpload()`; nothing else changes the state. The SYCL
+build: fork/tools/Dockerfile.sycl (Intel's icpx 2026.2), its kernels on the OpenCL CPU device of M1's i9-14900K; no
+Intel GPU here.
+
+| Test | Result |
+|---|---|
+| A1: `ctest` | 3 of 3 pass |
+| A1: the Python unit tests | 326 OK, 1 skipped |
+| A1: `run_testsuite.py --unittests --engine=sse` | 39 pass in 195 s |
+| B1's small board (fork/tools/resume_test.py): unbroken against slices | equal bit for bit on `basic`, `sse`, `cpu`, `gpu-reference` and `gpu` (M1's RTX 5080) |
+| upstream's `Engine_Compare` on `gpu` (M1's RTX 5080) | pass in 1297 s; HIP on the cell model 1.1e-07 from the reference backend |
+| B1's small board on SYCL (`gpu`, the OpenCL CPU device; "backend: SYCL (Intel(R) Core(TM) i9-14900K)") | equal bit for bit (3 slices, 2.7 MB state) |
+| C1 on SYCL (fork/tools/neg_test.py): `device/volt`, `device/curr`, `device/cell_state` (2 parts), `device/field_dft` (12 parts) zeroed at the stop | each differs from the unbroken run |
+| upstream's `Engine_Compare` on SYCL, as its CI runs it | pass in 3020 s: 26 SYCL comparisons, at most 3.6e-06 of the peak value (on the cell model up to 1.5e-07) from the reference backend |
+
+Build 16 (12-19): build 15 merged with upstream's two commits up to `37022fc`: a conducting sheet gets the sheet model
+only when it lies flat in a mesh plane (a curved or tilted one falls back to PEC), which needs CSXCAD's new
+`GetBoundBoxDimension()` (CSXCAD `ff72b26`), and a test's absorber limit. Neither changes the state a run saves. The
+board of B1's small test has a conducting sheet on top, so its runs cover the change.
+
+| Test | Result |
+|---|---|
+| A1: `ctest` | 3 of 3 pass |
+| A1: the Python unit tests | 327 run, OK (1 skipped): upstream's new conducting-sheet test included |
+| A1: `run_testsuite.py --unittests --engine=sse` | 39 pass in 178 s |
+| B1's small board (fork/tools/resume_test.py): unbroken against slices | equal bit for bit on `basic`, `sse`, `cpu`, `gpu-reference` and `gpu` (M1's RTX 5080) |
 
 ## Incidents
 

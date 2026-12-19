@@ -95,7 +95,6 @@ openEMS::openEMS()
 	m_debugBox = m_debugPEC = m_no_simulation = false;
 	m_DumpStats = false;
 	m_exactEndCriteria = false;
-	m_MemoryCheck = true;
 	m_MaxSeconds = 0;
 	m_StopAt = 0;
 	m_CheckpointFile = "checkpoint.oems";
@@ -342,11 +341,10 @@ void openEMS::collectCommandLineArguments()
 			po::bool_switch()->notifier(
 				[&](bool val)
 				{
-					if (val)
-						m_MemoryCheck = false;
+					g_settings.SetMemoryCheck(!val);
 				}
 			),
-			"set up the simulation also if the free memory cannot hold what the engine needs at least for the mesh"
+			"set up the simulation also if the free memory cannot hold what the engine needs at least for the mesh, and run it on a GPU also if its free memory cannot hold the fields and the cell model"
 		)
 		(
 			"dump-statistics",
@@ -1433,7 +1431,7 @@ int openEMS::SetupFDTD()
 		return(2);
 	}
 	// before the build, which can take long on a mesh too large by mistake
-	if (m_MemoryCheck && !CheckMemory())
+	if (g_settings.GetMemoryCheck() && !CheckMemory())
 		return 2;
 
 	SetupBoundaryConditions();

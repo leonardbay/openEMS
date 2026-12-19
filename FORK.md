@@ -105,6 +105,9 @@ What a slice adds, measured on an RTX 5080, an RTX PRO 6000 and an i9-14900K (SS
 - Not yet: the Metal backend (macOS), refused with a message. The GPU backend built as a plugin builds and loads on
   Linux and Windows (upstream's CI), with the same HIP code; a run in slices through the plugin on a GPU is not tested
   yet.
+- The SYCL backend (Intel GPUs) saves and resumes its state with the HIP backend's code, under the same names. Tested
+  bit for bit with its kernels on the CPU (the OpenCL CPU device that comes with Intel's compiler, as upstream's CI
+  runs it), not yet on an Intel GPU.
 - Exit code 75 (`EX_TEMPFAIL`, "try again later") marks a stopped slice: every other code means what it means in
   upstream openEMS. In Python, `Run()` returns what it returns upstream, and `Stopped()` tells a stopped slice.
 - An unbroken run with the default end criteria stops at a timestep that depends on machine speed; with
@@ -139,10 +142,11 @@ Every claim above is tested. The plan, with each test's pass criterion and its s
 
 ## Status
 
-This release: **fork-v0.37.0-91-g39529db**, upstream's master at `39529db` (v0.37.0-91-g39529db) with this change,
-complete and tested. `openEMS --version` names the release it was built from. The design and the state a run keeps:
-[fork/RESUME.md](fork/RESUME.md), [fork/state-inventory.md](fork/state-inventory.md). The test tools:
-[fork/tools](fork/tools). The change in short: [CHANGELOG.md](CHANGELOG.md) under `Unreleased`.
+This release: **fork-v0.37.0-102-g37022fc**, upstream's master at `37022fc` (v0.37.0-102-g37022fc) with this change,
+complete and tested. It needs CSXCAD `ff72b26` (2026-12-18) or later, as upstream's master does. `openEMS --version`
+names the release it was built from. The design and the state a run keeps: [fork/RESUME.md](fork/RESUME.md),
+[fork/state-inventory.md](fork/state-inventory.md). The test tools: [fork/tools](fork/tools). The change in short:
+[CHANGELOG.md](CHANGELOG.md) under `Unreleased`.
 
 ## Releases and upstream
 
@@ -155,6 +159,10 @@ of the fork is not a Python version number.
 - `fork-v0.37.0-91-g39529db` (2026-12-09): upstream's three commits since (the Python module refuses CSXCAD's
   self-contained package from PyPI; matplotlib no longer comes with it; Cython 3 in upstream's CI) and a fix to this
   fork's upstream watch. Upstream's later work is listed by the watch and comes in a later release.
+- `fork-v0.37.0-102-g37022fc` (2026-12-19): upstream's eleven commits since: the SYCL backend for Intel GPUs, whose
+  state this fork saves and resumes too (tested with its kernels on the CPU, not yet on an Intel GPU); a conducting
+  sheet gets the sheet model only when it lies flat in a mesh plane (needs CSXCAD `ff72b26` or later); nf2ff refuses a
+  plane it can't use and computes its far-field sums faster; the memory check moved into openEMS's global settings.
 
 ## Licence
 

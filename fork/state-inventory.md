@@ -30,9 +30,14 @@ the code, not run: the "unsure" items are marked. "Transient" = written and used
     the fused step's ping-pong `fused.volt/curr/vstate` swaps with `d->volt`, `cm_field[0].state` (hip_cell_model.hip:369-370)
     and `d->curr` (385): always read through the current pointers. `field_dfts[id].sums` `float2` count x region.total
     (gpu_backend_hip.hip:609-628), read with `ReadFieldDFT`, no write. Transient: energy, snapshot buffers.
+  - SYCL (upstream since 56983a2; sycl/sycl_internal.h:121-171, a port of HIP): the same members under the same names,
+    `volt`, `curr`, `cm_field[f].state` (`cm_state_size[f]` floats), the fused step's `fused.volt/curr/vstate` swapped
+    the same way (sycl_cell_model.cpp:391-392, 422), `field_dfts[id].sums` `SYCL_Float2` count x region.total. Its
+    `GetState()` and `DeviceUpload()` are HIP's (sycl_ext_ops.cpp), through the in-order work queue. Transient:
+    energy, snapshot buffers (on the second, copy queue).
   - Metal: shared buffers; `cm_field[].state` kept as a gpuAddress (**unsure** how to reach its host pointer).
-- Engine selection: C++ default SSE (openems.cpp:97); `gpu` = `GPU_Backend::New("auto")` (HIP, plugin or Metal, never the
-  reference); Python `Run(engine=...)` passes `--engine=`, else `OPENEMS_ENGINE`, else SSE (openEMS.pyx:700-702).
+- Engine selection: C++ default SSE (openems.cpp:97); `gpu` = `GPU_Backend::New("auto")` (HIP or SYCL plugin, or Metal,
+  never the reference); Python `Run(engine=...)` passes `--engine=`, else `OPENEMS_ENGINE`, else SSE (openEMS.pyx:700-702).
 
 ## 2. Fused UPML and dispersive state
 

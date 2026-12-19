@@ -1,0 +1,39 @@
+# A build of this fork's working tree with the SYCL GPU backend (Intel GPUs), as upstream's CI builds it: icpx of
+# Intel's oneAPI apt repository builds the plugin in a sub-build against GCC's libopenEMS. Without an Intel GPU the
+# kernels run on the OpenCL CPU device that comes with the compiler (ONEAPI_DEVICE_SELECTOR=opencl:cpu): slow, but the
+# same SYCL code as on a GPU. The entry point sets up oneAPI's environment (its runtime, the CPU device and its TBB).
+#
+#   docker build -f fork/tools/Dockerfile.sycl -t openems-sycl .     (from the repository's root; a full clone)
+#   docker run --rm -e ONEAPI_DEVICE_SELECTOR=opencl:cpu openems-sycl python /w/resume_test.py <work> gpu
+FROM ubuntu:24.04
+ARG CSXCAD_REF=ff72b2615a8105b61fc8c1ee031564a21ab06728
+ARG FPARSER_REF=4b9c845b449b520c4b8c5f23c74cd04820084f81
+ARG DPCPP_PKG=intel-oneapi-dpcpp-cpp-2026.2
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends build-essential cmake git ca-certificates curl gnupg pkg-config \
+      libhdf5-dev libtinyxml-dev zlib1g-dev libboost-system-dev libboost-thread-dev libboost-date-time-dev \
+      libboost-serialization-dev libboost-chrono-dev libboost-program-options-dev \
+      python3-dev python3-venv && rm -rf /var/lib/apt/lists/*
+RUN curl -fsSL https://apt.repos.intel.com/intel-gpg-keys/GPG-PUB-KEY-INTEL-SW-PRODUCTS.PUB | gpg --dearmor > /usr/share/keyrings/oneapi.gpg \
+    && echo "deb [signed-by=/usr/share/keyrings/oneapi.gpg] https://apt.repos.intel.com/oneapi all main" > /etc/apt/sources.list.d/oneapi.list \
+    && apt-get update && apt-get install -y --no-install-recommends $DPCPP_PKG && rm -rf /var/lib/apt/lists/* \
+    && /opt/intel/oneapi/compiler/latest/bin/icpx --version
+RUN printf '#!/bin/bash\nsource /opt/intel/oneapi/setvars.sh >/dev/null 2>&1\nexec "$@"\n' > /usr/local/bin/oneapi-env \
+    && chmod +x /usr/local/bin/oneapi-env
+WORKDIR /src
+RUN git clone https://github.com/thliebig/fparser.git && git -C fparser checkout -q $FPARSER_REF \
+    && git clone https://github.com/thliebig/CSXCAD.git && git -C CSXCAD checkout -q $CSXCAD_REF
+RUN cmake -S fparser -B b/fparser -DCMAKE_INSTALL_PREFIX=/opt/openEMS && cmake --build b/fparser -j && cmake --install b/fparser
+RUN cmake -S CSXCAD -B b/CSXCAD -DCMAKE_INSTALL_PREFIX=/opt/openEMS -DFPARSER_ROOT_DIR=/opt/openEMS \
+    && cmake --build b/CSXCAD -j && cmake --install b/CSXCAD
+ENV CSXCAD_INSTALL_PATH=/opt/openEMS OPENEMS_INSTALL_PATH=/opt/openEMS LD_LIBRARY_PATH=/opt/openEMS/lib PATH=/opt/venv/bin:/opt/openEMS/bin:$PATH
+RUN python3 -m venv /opt/venv && pip install --no-cache-dir numpy cython setuptools wheel h5py matplotlib scipy \
+    && pip install --no-cache-dir --no-build-isolation ./CSXCAD/python
+COPY . /src/openEMS
+RUN cmake -S openEMS -B b/openEMS -DCMAKE_INSTALL_PREFIX=/opt/openEMS -DFPARSER_ROOT_DIR=/opt/openEMS -DCSXCAD_ROOT_DIR=/opt/openEMS \
+      -DENABLE_SYCL=ON -DOPENEMS_ICPX=/opt/intel/oneapi/compiler/latest/bin/icpx -DOPENEMS_BUILD_TESTS=ON 2>&1 | tee /tmp/cmake.log \
+    && grep -q "SYCL GPU backend enabled" /tmp/cmake.log \
+    && cmake --build b/openEMS -j && cmake --install b/openEMS
+RUN pip install --no-cache-dir --no-build-isolation ./openEMS/python && python -c "import CSXCAD, openEMS; print('bindings ok')"
+ENTRYPOINT ["/usr/local/bin/oneapi-env"]
+CMD ["bash"]

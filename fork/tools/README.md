@@ -5,6 +5,7 @@ test runs in a throwaway container of a build of this fork:
 
 ```bash
 docker build -f fork/tools/Dockerfile.dev -t openems-dev .     # from the repository's root, a full clone (git describe)
+docker build -f fork/tools/Dockerfile.sycl -t openems-sycl .   # the SYCL backend, run with ONEAPI_DEVICE_SELECTOR=opencl:cpu
 ```
 
 A GPU in the container: `--gpus all` (NVIDIA Container Toolkit). Work folders belong on a disk with room: the tutorials'
@@ -17,6 +18,7 @@ time-domain dumps take gigabytes, and on some machines `/tmp` is a RAM disk.
 | `b7_test.py` | B7: one Python object runs a slice, resumes, then another simulation | `python /w/b7_test.py <work> <engine>` |
 | `slice_harness.py` | B1/C1 on openEMS's samples: each simulation of a script also run unbroken and in three slices by the command line, compared bit for bit; `SLICE_NEGATIVE=1`: each part of the state zeroed in turn | `OPENEMS_ENGINE=<engine> SLICE_REPORT=... SLICE_WORK=... python /w/slice_harness.py /src/openEMS/python/Tests/<script>.py` |
 | `ckpt.py` | lists a state file's parts, or zeroes one (negative controls) | `python ckpt.py <state> [zero <name text>]` |
+| `neg_test.py` | C1 on resume_test.py's board: per name text, a run stopped at 1500, those parts zeroed, resumed; each must differ from the unbroken run | `python /w/neg_test.py <work> <engine> <text> [<text> ...]` (e.g. `device/volt device/cell_state`) |
 | `orchestrate.sh` | runs phases under a watchdog: free disk, free `/tmp`, available memory, the work folder's size | `orchestrate.sh <phase.sh> ...` |
 | `b1_run.sh`, `b1_one.sh` | B1 over every sample script and engine, through the harness, in parallel containers | a phase of `orchestrate.sh` |
 | `enabled_test.py` | C1 on the time-domain dumps' `enabled` flag: zeroed at a stop, resumed in the folder as the stop left it (must differ) and in the finished one (can't) | `python /w/enabled_test.py <work> <engine>` (needs slice_harness.py beside it) |

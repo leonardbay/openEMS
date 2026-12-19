@@ -172,7 +172,6 @@ protected:
 	bool m_DumpStats;
 	bool m_debugBox, m_debugPEC, m_no_simulation;
 	bool m_exactEndCriteria;
-	bool m_MemoryCheck;   //!< see CheckMemory(), off with --no-memory-check
 	double m_MaxSeconds;             //!< see SetMaxSeconds()
 	unsigned int m_StopAt;           //!< see SetStopAt()
 	std::string m_CheckpointFile;    //!< see SetCheckpointFile()

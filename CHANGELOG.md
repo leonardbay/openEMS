@@ -29,9 +29,9 @@ to what a user notices, in a few lines; the details belong in the commit.
   (HIP and the reference backend; Metal not yet), with time- and
   frequency-domain dumps. See fork/RESUME.md.
 - **A GPU engine**, `--engine=gpu` (`engine='gpu'` from Python), for AMD and
-  NVIDIA GPUs (HIP/CUDA) and on macOS (Metal), with Cartesian and cylindrical
-  meshes and the usual extensions. `--gpu-device=N` picks one of the GPUs
-  listed at `--verbose=1`.
+  NVIDIA GPUs (HIP/CUDA), Intel GPUs (SYCL) and on macOS (Metal), with
+  Cartesian and cylindrical meshes and the usual extensions.
+  `--gpu-device=N` picks one of the GPUs listed at `--verbose=1`.
 - **A CPU engine, experimental**, `--engine=cpu` (`engine='cpu'`): on an
   8-core Ryzen 7 5800X it runs typical models 3-6x faster than the
   `sse-compressed` engine, with dispersive materials up to 10x, at about half
@@ -89,6 +89,7 @@ to what a user notices, in a few lines; the details belong in the commit.
   current through a lumped resistor, instead of the material around them.
 - The progress line shows timesteps per second (`TS/s`) instead of seconds
   per timestep.
+- The NF2FF far-field calculation is much faster.
 
 ### Fixed
 
@@ -128,6 +129,12 @@ to what a user notices, in a few lines; the details belong in the commit.
 - On a closed cylindrical mesh including r=0, E_z on the axis took one alpha
   current twice: a field that has no E_z there, e.g. of two opposite sources,
   put up to about 0.5 % of its source voltage on the axis.
+- A conducting sheet with a zero conductivity or thickness, or with a 3D
+  primitive, reports its fallback to PEC once, not once for every mesh edge.
+- A conducting sheet on a revolved polygon falls back to PEC, like other
+  curved sheets, instead of being modelled as a flat sheet. On a flat open
+  polyhedron in a mesh plane, e.g. from an STL file, it gets the sheet model
+  instead of PEC.
 
 ### Build
 
@@ -137,6 +144,14 @@ to what a user notices, in a few lines; the details belong in the commit.
   off with a warning. The HIP backend is a plugin loaded at runtime from
   `openEMS/plugins` next to `libopenEMS` (`OPENEMS_GPU_PLUGINS=OFF` links it
   in), so `libopenEMS` needs no GPU runtime.
+- `ENABLE_SYCL` for the SYCL backend (Intel GPUs), on when the Intel oneAPI
+  DPC++/C++ compiler 2026 or newer is found (`OPENEMS_ICPX`; with another
+  compiler for openEMS itself, the plugin is built in a sub-build). Always a
+  plugin. `OPENEMS_SYCL_AOT_DEVICES` (e.g. `bmg-g21`) compiles it for those
+  GPUs ahead of time; otherwise the first run on a GPU compiles it. A model
+  larger than the GPU's free memory (less 5 %, at least 256 MiB) is refused
+  before the first timestep: an Intel driver spills it to host memory, which
+  can stall the run or lose the device. `--no-memory-check` runs it anyway.
 - C++17 is now required (was C++11), e.g. GCC 8 or newer.
 - VTK is no longer needed; zlib is needed instead, which HDF5 usually brings
   along.
