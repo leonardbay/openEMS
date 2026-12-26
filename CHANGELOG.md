@@ -25,7 +25,8 @@ to what a user notices, in a few lines; the details belong in the commit.
   `stopped = RunOpenEMS(Sim_Path, Sim_File, '--max-seconds=300')`, again with
   `--resume=checkpoint.oems` while `stopped`. A slice that dies can simply be run
   again: the resume cuts the probes' files back to their length at the save,
-  and refuses a folder without them. Every engine: basic, SSE, CPU and GPU
+  and refuses a folder without them. A slice whose fields overflowed saves no
+  state and ends with the overflow error. Every engine: basic, SSE, CPU and GPU
   (HIP and the reference backend; Metal not yet), with time- and
   frequency-domain dumps. See fork/RESUME.md.
 - **A GPU engine**, `--engine=gpu` (`engine='gpu'` from Python), for AMD and
@@ -52,6 +53,15 @@ to what a user notices, in a few lines; the details belong in the commit.
   `DUMP_FD` in the simulation folder (removed once they are written), or call
   `RequestFDDump()` in Python from another thread. They are written again at
   the end.
+- Metal can be meshed without gaps, all of it with
+  `openEMS(SeamlessMetal=True)` (Matlab `InitFDTD('SeamlessMetal',1)`) or one
+  property with `AddMetal('horn', seamless=True)` (Matlab
+  `AddMetal(CSX,'horn','Seamless',1)`): a body becomes a closed staircase of
+  mesh faces, without the stray edges of curved, rotated or imported bodies,
+  and metal thinner than a cell (a trace between two mesh planes, a tilted
+  sheet) a surface without gaps on the nearest mesh planes. A soft source next
+  to such metal can lose edges to it, unless the source has the higher
+  priority. Not for conducting sheets; needs the CSXCAD of this release.
 
 ### Changed
 
@@ -93,6 +103,11 @@ to what a user notices, in a few lines; the details belong in the commit.
 
 ### Fixed
 
+- Lumped elements inside a lossy or dispersive material or on a conducting
+  sheet replace the material of their mesh edges, as they do on metal. Before,
+  the fields could grow without bound, or the sheet shorted the element (#266).
+- A lumped C smaller than the capacitance of its mesh cells made the fields
+  explode in a dielectric. It is now raised to that capacitance, with a warning.
 - Any field dump made the setup store the permittivity and permeability of
   every cell, about 24 bytes per cell more peak memory than needed; only D-
   and B-field dumps need them.
@@ -108,6 +123,10 @@ to what a user notices, in a few lines; the details belong in the commit.
 - A node-interpolated B-field dump of a closed cylindrical mesh was zero on
   its first alpha line.
 - An aborted simulation reports the abort, not the max. number of timesteps.
+- The magnetic field beside the line where two Mur boundaries meet increased
+  forever, and with it the energy: the end criteria could stay out of reach.
+- A simulation that overflows ends with an error: it is unstable. Before, it
+  reported that the end criterion was reached, with `(-nandB)`.
 - An error during the setup or the run, e.g. out of memory or an unknown
   `--engine`, no longer terminates the process: openEMS ends with an error
   message, Python raises a `RuntimeError`.
@@ -124,11 +143,35 @@ to what a user notices, in a few lines; the details belong in the commit.
   numbers of its setup with two decimals, e.g. `Timestep (s): 0.00` (#256).
 - `--disable-dumps` (`disable_dumps=True`) made a run with a frequency domain
   field dump fail at its end.
+- A lumped RLC element (series, or parallel with an L) that touches the PML
+  made the fields explode. It is skipped with a warning.
 - A series lumped RL element (no C) made the fields grow again late in a
   simulation, with any R exponentially until they exploded (#241).
 - On a closed cylindrical mesh including r=0, E_z on the axis took one alpha
   current twice: a field that has no E_z there, e.g. of two opposite sources,
   put up to about 0.5 % of its source voltage on the axis.
+- Of a source drawn with several curves only some excited, or the setup never
+  ended.
+- On a closed cylindrical mesh a metal curve (a thin wire) on the first alpha
+  line or on the axis r=0 had no effect, and one through the axis or across the
+  first alpha line could be torn; with a multi-grid also one across the split
+  radius. The same for a source along a curve.
+- The far field (NF2FF) of a box around the whole axis of a closed cylindrical
+  mesh missed one alpha cell: with 32 alpha lines the radiated power was up to
+  5 % and the directivity 0.15 dB too low. Fields recorded by an older version
+  still give the old result.
+- A waveguide port around the whole axis of a closed cylindrical mesh missed two
+  alpha lines: its power was too low, with 32 alpha lines by about 6 %.
+- A current probe around the whole axis of a closed cylindrical mesh missed one
+  alpha cell: with 32 alpha lines the current was 3 % too low.
+- A probe or field dump from alpha = 0 to 360 degrees covered only half of the
+  circle on a closed mesh from -180 to 180 degrees. A smaller box that crosses
+  the first alpha line is still cut off there, now with a warning.
+- A local absorbing sheet at the edge of the mesh that faces outwards read
+  outside the fields, often with a crash. It is skipped with a warning.
+- A dispersive material (Drude, Lorentz, Debye) across the first alpha line of
+  a closed cylindrical mesh was missing there: the fields were wrong, and with
+  a Drude or Lorentz material they could grow without bound.
 - A conducting sheet with a zero conductivity or thickness, or with a 3D
   primitive, reports its fallback to PEC once, not once for every mesh edge.
 - A conducting sheet on a revolved polygon falls back to PEC, like other

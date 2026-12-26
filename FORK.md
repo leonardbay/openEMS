@@ -84,6 +84,9 @@ that folder is what a job hands to the next.
 | `--checkpoint=FILE` | `checkpoint=` | where the state is saved (default `checkpoint.oems` in the simulation folder) |
 | `--resume=FILE` | `resume=` | resume from a saved state |
 
+A slice whose fields overflowed saves no state: it ends with the error of an unbroken run that overflows (exit code 1,
+a `RuntimeError` in Python), and a resumed one leaves the state file it came from as it was.
+
 ## Cost
 
 What a slice adds, measured on an RTX 5080, an RTX PRO 6000 and an i9-14900K (SSE):
@@ -142,9 +145,10 @@ Every claim above is tested. The plan, with each test's pass criterion and its s
 
 ## Status
 
-This release: **fork-v0.37.0-102-g37022fc**, upstream's master at `37022fc` (v0.37.0-102-g37022fc) with this change,
-complete and tested. It needs CSXCAD `ff72b26` (2026-12-18) or later, as upstream's master does. `openEMS --version`
-names the release it was built from. The design and the state a run keeps: [fork/RESUME.md](fork/RESUME.md),
+This release: **fork-v0.37.0-127-gdcb4af7**, upstream's master at `dcb4af7` (v0.37.0-127-gdcb4af7) with this change,
+complete and tested. Build it with CSXCAD `ce729a6` (2026-12-26) or later, which it is tested with; anything before
+2026-12-23 lacks functions it needs. The first lines openEMS prints name the release it was built from
+(`openEMS 64bit -- version fork-…`). The design and the state a run keeps: [fork/RESUME.md](fork/RESUME.md),
 [fork/state-inventory.md](fork/state-inventory.md). The test tools: [fork/tools](fork/tools). The change in short:
 [CHANGELOG.md](CHANGELOG.md) under `Unreleased`.
 
@@ -163,6 +167,10 @@ of the fork is not a Python version number.
   state this fork saves and resumes too (tested with its kernels on the CPU, not yet on an Intel GPU); a conducting
   sheet gets the sheet model only when it lies flat in a mesh plane (needs CSXCAD `ff72b26` or later); nf2ff refuses a
   plane it can't use and computes its far-field sums faster; the memory check moved into openEMS's global settings.
+- `fork-v0.37.0-127-gdcb4af7` (2026-12-26): upstream's 25 commits since: metal meshed without gaps (`SeamlessMetal`,
+  needs a newer CSXCAD); lumped elements replace the material of their edges; fixes for closed cylindrical meshes, Mur
+  boundaries, absorbing sheets and weak Debye poles; a run whose fields overflow ends with an error. In this fork, a
+  slice whose fields overflowed saves no state and ends with that error.
 
 ## Licence
 

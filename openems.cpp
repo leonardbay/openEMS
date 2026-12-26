@@ -17,10 +17,12 @@
 
 #include "openems.h"
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <iomanip>
 #include <iostream>
 #include <fstream>
+#include <stdexcept>
 #include "tools/signal.h"
 #include "tools/useful.h"
 #include "tools/denormal.h"
@@ -142,6 +144,7 @@ void openEMS::Reset()
 	CylinderCoords = false;
 	m_CC_MultiGrid.clear();
 	m_CellConstantMaterial=false;
+	m_SeamlessMetal=false;
 	endCrit = 1e-6;
 	m_OverSampling = 4;
 
@@ -1097,6 +1100,10 @@ bool openEMS::Parse_XML_FDTDSetup(TiXmlElement* FDTD_Opts)
 	if (FDTD_Opts->QueryIntAttribute("CellConstantMaterial",&ihelp)==TIXML_SUCCESS)
 		this->SetCellConstantMaterial(ihelp==1);
 
+	// check for metal meshed without gaps
+	if (FDTD_Opts->QueryIntAttribute("SeamlessMetal",&ihelp)==TIXML_SUCCESS)
+		this->SetSeamlessMetal(ihelp==1);
+
 	TiXmlElement* BC = FDTD_Opts->FirstChildElement("BoundaryCond");
 	if (BC==NULL)
 	{
@@ -1233,6 +1240,8 @@ bool openEMS::Write2XML(TiXmlNode* rootNode)
 	fdtd.SetAttribute("OverSampling", this->m_OverSampling);
 	if (this->m_CellConstantMaterial)
 		fdtd.SetAttribute("CellConstantMaterial", this->m_CellConstantMaterial);
+	if (this->m_SeamlessMetal)
+		fdtd.SetAttribute("SeamlessMetal", this->m_SeamlessMetal);
 
 
 	TiXmlElement exc("Excitation");
@@ -1414,6 +1423,7 @@ int openEMS::SetupFDTD()
 		if (g_settings.GetVerboseLevel()>0)
 			cout << "Enabling constant cell material assumption." << endl;
 	}
+	FDTD_Op->SetSeamlessMetal(m_SeamlessMetal);
 
 	if (m_Exc==NULL)
 	{
@@ -1474,14 +1484,15 @@ int openEMS::SetupFDTD()
 		FDTD_Op->AddExtension(Op_Ext_SSD);
 	}
 
+	// before the material models: they are built in this order and leave out the edges of the lumped elements
+	if (m_CSX->GetQtyPropertyType(CSProperties::LUMPED_ELEMENT)>0)
+		FDTD_Op->AddExtension(new Operator_Ext_LumpedRLC(FDTD_Op));
 	if (m_CSX->GetQtyPropertyType(CSProperties::LORENTZMATERIAL)>0)
 		FDTD_Op->AddExtension(new Operator_Ext_LorentzMaterial(FDTD_Op));
 	if (m_CSX->GetQtyPropertyType(CSProperties::DEBYEMATERIAL)>0)
 		FDTD_Op->AddExtension(new Operator_Ext_DebyeMaterial(FDTD_Op));
 	if (m_CSX->GetQtyPropertyType(CSProperties::CONDUCTINGSHEET)>0)
 		FDTD_Op->AddExtension(new Operator_Ext_ConductingSheet(FDTD_Op, m_Exc->GetMaxFreq()));
-	if (m_CSX->GetQtyPropertyType(CSProperties::LUMPED_ELEMENT)>0)
-		FDTD_Op->AddExtension(new Operator_Ext_LumpedRLC(FDTD_Op));
 	if (m_CSX->GetQtyPropertyType(CSProperties::ABSORBING_BC)>0)
 		SetupAbsorbingSheets();
 
@@ -1858,7 +1869,9 @@ void openEMS::RunFDTD()
 	bool progressed = false;   // this slice ran a batch: --max-seconds stops it only after one, so every slice makes progress
 	bool report = resuming;    // a resumed slice reports (and checks the end criteria) after its first batch, not 4 s later
 	std::string stopped;   // why the run stops early to be resumed, if it does
-	while ((FDTD_Eng->GetNumberOfTimesteps()<NrTS) && (change>endCrit) && !(aborted = CheckAbortCond()))
+	// an energy that is not finite any more ends the loop, too: the fields overflowed
+	while ((FDTD_Eng->GetNumberOfTimesteps()<NrTS) && (change>endCrit) && std::isfinite(currE)
+	       && !(aborted = CheckAbortCond()))
 	{
 		currTS = FDTD_Eng->GetNumberOfTimesteps();
 		if (m_StopAt && (currTS>=(int)m_StopAt) && !progressed && resuming)
@@ -1951,7 +1964,9 @@ void openEMS::RunFDTD()
 		}
 	}
 
-	if (!stopped.empty())
+	// a slice whose fields overflowed saves no state to resume: it ends with the overflow error below, as an unbroken
+	// run does (the loop looks at the energy only periodically, its last look may have been before the overflow)
+	if (!stopped.empty() && std::isfinite(ProcField->CalcTotalEnergyEstimate()))
 	{
 		// the state as it is now, the probes' files with all their lines so far
 		PA->FinishAsync();
@@ -1977,6 +1992,9 @@ void openEMS::RunFDTD()
 		return;
 	}
 
+	// the loop looks at the energy only periodically: check it at the last timestep
+	const unsigned int overflowTS =
+		std::isfinite(ProcField->CalcTotalEnergyEstimate()) ? 0 : FDTD_Eng->GetNumberOfTimesteps();
 	// the decay reached, two decimals like the progress line
 	ostringstream decay;
 	decay << setprecision(2) << std::fixed << fabs(10.0*log10(change));
@@ -1989,7 +2007,9 @@ void openEMS::RunFDTD()
 			cout << " (-" << decay.str() << "dB)";
 		cout << endl;
 	}
-	else if (endCrit<=0) // none set, nothing to report
+	// an overflow is reported at the end of this function;
+	// without an end criterion there is nothing to report
+	else if (overflowTS || (endCrit<=0))
 		;
 	else if ((change>endCrit) && (FDTD_Op->GetExcitationSignal()->GetExciteType()==0))
 		cerr << "RunFDTD: Warning: Max. number of timesteps was reached before the end-criteria of -" << fabs(10.0*log10(endCrit)) << "dB was reached... " << endl << \
@@ -2025,7 +2045,7 @@ void openEMS::RunFDTD()
 	if (resuming || slicing)
 	{
 		remove((m_CheckpointFile + ".tmp").c_str());
-		if (resuming)
+		if (resuming && !overflowTS)   // an overflowed run is not done: its error follows
 			cout << "RunFDTD: the run is done; " << m_ResumeFile << " can go once its results are safe (a retry of the last slice resumes from it)" << endl;
 	}
 	// the final dumps answer a request still pending
@@ -2036,6 +2056,10 @@ void openEMS::RunFDTD()
 	// the results are written: free the memory of the operator and the engine,
 	// e.g. for a post-processing in the same process (NF2FF, SAR)
 	FreeSimulation();
+
+	if (overflowTS)
+		throw std::runtime_error("RunFDTD: the simulation is unstable: the fields overflowed before timestep "
+		                         + std::to_string(overflowTS) + ", the results are not valid");
 }
 
 bool openEMS::DumpStatistics(const string& filename, double time)

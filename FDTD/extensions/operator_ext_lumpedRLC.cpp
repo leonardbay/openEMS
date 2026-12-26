@@ -22,6 +22,7 @@
 //#include "cond_sheet_parameter.h"
 
 #include "operator_ext_lumpedRLC.h"
+#include "operator_ext_upml.h"
 #include "engine_ext_lumpedRLC.h"
 
 #include "CSPrimBox.h"
@@ -40,7 +41,7 @@ Operator_Ext_LumpedRLC::Operator_Ext_LumpedRLC(Operator* op) : Operator_Extensio
 	v_RLC_i2v = NULL;
 
 	// Series circuit coefficients
-	v_RLC_vvd	= NULL;
+	v_RLC_share	= NULL;
 	v_RLC_vv1	= NULL;
 	v_RLC_vv2	= NULL;
 	v_RLC_vj1	= NULL;
@@ -62,7 +63,7 @@ Operator_Ext_LumpedRLC::Operator_Ext_LumpedRLC(Operator* op, Operator_Ext_Lumped
 {
 	RLC_count = 0;
 	v_RLC_ilv = NULL; v_RLC_i2v = NULL;
-	v_RLC_vvd = NULL; v_RLC_vv1 = NULL; v_RLC_vv2 = NULL; v_RLC_vj1 = NULL; v_RLC_vj2 = NULL;
+	v_RLC_share = NULL; v_RLC_vv1 = NULL; v_RLC_vv2 = NULL; v_RLC_vj1 = NULL; v_RLC_vj2 = NULL;
 	v_RLC_jv0 = NULL; v_RLC_jv1 = NULL; v_RLC_jv2 = NULL; v_RLC_jj1 = NULL; v_RLC_jj2 = NULL;
 	v_RLC_dir = NULL;
 	v_RLC_pos = NULL;
@@ -77,7 +78,7 @@ Operator_Ext_LumpedRLC::~Operator_Ext_LumpedRLC()
 		delete[] v_RLC_i2v;
 
 		// Series circuit coefficients
-		delete[] v_RLC_vvd;
+		delete[] v_RLC_share;
 		delete[] v_RLC_vv1;
 		delete[] v_RLC_vv2;
 		delete[] v_RLC_vj1;
@@ -124,7 +125,7 @@ bool Operator_Ext_LumpedRLC::BuildExtension()
 	std::vector<double>  v_ilv;
 	std::vector<double>	v_i2v;
 
-	std::vector<double>	v_vvd;
+	std::vector<double>	v_share;
 	std::vector<double>	v_vv1;
 	std::vector<double>	v_vv2;
 	std::vector<double>	v_vj1;
@@ -147,7 +148,7 @@ bool Operator_Ext_LumpedRLC::BuildExtension()
 	v_ilv.clear();
 	v_i2v.clear();
 
-	v_vvd.clear();
+	v_share.clear();
 	v_vv1.clear();
 	v_vv2.clear();
 	v_vj1.clear();
@@ -270,6 +271,23 @@ bool Operator_Ext_LumpedRLC::BuildExtension()
 					continue;
 				}
 
+				// The UPML has coefficients of its own on the edges of its box, up to its first line
+				unsigned int lastEdge[3] = {uiStop[0], uiStop[1], uiStop[2]};
+				--lastEdge[dir];
+				bool inPML = false;
+				for (size_t m = 0 ; m < m_Op->GetNumberOfExtentions() ; ++m)
+				{
+					const Operator_Ext_UPML* pml = dynamic_cast<const Operator_Ext_UPML*>(m_Op->GetExtension(m));
+					inPML = inPML || (pml && pml->Overlaps(uiStart, lastEdge));
+				}
+				if (inPML)
+				{
+					cerr << "Operator_Ext_LumpedRLC::BuildExtension(): Warning: "
+							<< "Lumped RLC touches the PML, which is not supported! skipping. "
+							<< " ID: " << cs_RLC_prims.at(boxIdx)->GetID() << " @ Property: " << cs_RLC_props->GetName() << endl;
+					continue;
+				}
+
 				// Calculate number of cells per-direction
 				unsigned int 	Ncells_0 = uiStop[dir] - uiStart[dir],
 								Ncells_1 = uiStop[dir_p1] - uiStart[dir_p1] + 1,
@@ -320,6 +338,7 @@ bool Operator_Ext_LumpedRLC::BuildExtension()
 
 
 				double Zmin, Zcd_min;
+				bool smallC = false;
 
 				// In the various positions, update the capacitors and "inverse" resistors
 				for (pos[dir] = uiStart[dir] ; pos[dir] < uiStop[dir] ; ++pos[dir])
@@ -337,42 +356,30 @@ bool Operator_Ext_LumpedRLC::BuildExtension()
 									// natural grid capacitance, adjusting upward if it is too small
 									// to keep the ADE stable relative to R and L.
 									double dC_cell;
-									double ec[4] = {0, 0, 0, 0};
-									unsigned int mask = 0;
+									const double G = (R >= 0) ? dG : -1;
 									if (dC > 0)
 									{
-										ec[Operator::EC_CAP] = dC;
-										mask |= 1u<<Operator::EC_CAP;
-										dC_cell = dC;
+										dC_cell = m_Op->SetLumpedEdge(dir, pos, dC, G);
+										smallC |= dC_cell > dC*(1+1e-6);
 									}
 									else
 									{
-										dC_cell = m_Op->GetEC(Operator::EC_CAP, dir, pos);
+										dC_cell = m_Op->SetLumpedEdge(dir, pos, 0, G);
 										Zmin    = std::max(dR, 2*PI*fMax*dL);
 										Zcd_min = 1.0/(2.0*PI*fMax*dC_cell);
 										if (Zcd_min < LUMPED_RLC_Z_FACT*Zmin)
 										{
 											dC_cell = 1.0/(2*PI*fMax*Zmin*LUMPED_RLC_Z_FACT);
-											ec[Operator::EC_CAP] = dC_cell;
-											mask |= 1u<<Operator::EC_CAP;
+											m_Op->SetLumpedEdge(dir, pos, dC_cell, G);
 										}
 									}
 
 									v_i2v.push_back((dT/dC_cell)/(1.0 + dT*dG/(2.0*dC_cell)));
 
-									// Update conductivity
-									if (R >= 0)
-									{
-										ec[Operator::EC_CON] = dG;
-										mask |= 1u<<Operator::EC_CON;
-									}
-									if (mask)
-										m_Op->SetEC(dir, pos, mask, ec);
-
 									// Update coefficients with respect to the parallel inductance
 									v_ilv.push_back((L > 0) ? dT/dL : 0.0);
 
-									v_vvd.push_back(1.0);
+									v_share.push_back(0.0);
 									v_vv1.push_back(0.0);
 									v_vv2.push_back(0.0);
 									v_vj1.push_back(0.0);
@@ -392,8 +399,7 @@ bool Operator_Ext_LumpedRLC::BuildExtension()
 
 								case CSPropLumpedElement::SERIES:
 								{
-									FDTD_FLOAT Cd = m_Op->GetEC(Operator::EC_CAP, dir, pos);
-									unsigned int mask = 1u<<Operator::EC_CON;   // G is 0
+									FDTD_FLOAT Cd = m_Op->SetLumpedEdge(dir, pos, 0, 0);
 
 									// Check if the natural grid capacitance is too small
 									// relative to the series impedance at fMax.
@@ -407,10 +413,8 @@ bool Operator_Ext_LumpedRLC::BuildExtension()
 									if (Zcd_min < LUMPED_RLC_Z_FACT*Zmin)
 									{
 										Cd = 1.0/(2*PI*fMax*Zmin*LUMPED_RLC_Z_FACT);
-										mask |= 1u<<Operator::EC_CAP;
+										m_Op->SetLumpedEdge(dir, pos, Cd, 0);
 									}
-									const double ec[4] = {Cd, 0, 0, 0};
-									m_Op->SetEC(dir, pos, mask, ec);
 
 									// No contribution from parallel inductor or capacitor update
 									v_ilv.push_back(0.0);
@@ -420,7 +424,7 @@ bool Operator_Ext_LumpedRLC::BuildExtension()
 									// node takes Cd*(Vd[n]-Vd[n-1])/dT = I - (J[n]+J[n-1])/2, with
 									// J[n] from above
 									const double k = 0.5*dT/Cd;
-									v_vvd.push_back(1.0/(1.0 + k*jv0));
+									v_share.push_back(k*jv0/(1.0 + k*jv0));
 									v_vv1.push_back(-k*jv1);
 									v_vv2.push_back(-k*jv2);
 									v_vj1.push_back(-k*(jj1 + 1.0));
@@ -446,6 +450,10 @@ bool Operator_Ext_LumpedRLC::BuildExtension()
 						}
 					}
 				}
+
+				if (smallC)
+					cerr << "Operator_Ext_LumpedRLC::BuildExtension(): Warning: Lumped RLC capacity is smaller than that of its mesh cells, using the capacity of the cells. "
+							<< " ID: " << cs_RLC_prims.at(boxIdx)->GetID() << " @ Property: " << cs_RLC_props->GetName() << endl;
 
 				// Build metallic caps
 				if (cs_RLC_props->GetCaps())
@@ -507,7 +515,7 @@ bool Operator_Ext_LumpedRLC::BuildExtension()
 		v_RLC_i2v 	= new FDTD_FLOAT[RLC_count];
 
 		// Series circuit coefficients
-		v_RLC_vvd = new FDTD_FLOAT[RLC_count];
+		v_RLC_share = new FDTD_FLOAT[RLC_count];
 		v_RLC_vv1 = new FDTD_FLOAT[RLC_count];
 		v_RLC_vv2 = new FDTD_FLOAT[RLC_count];
 		v_RLC_vj1 = new FDTD_FLOAT[RLC_count];
@@ -528,7 +536,7 @@ bool Operator_Ext_LumpedRLC::BuildExtension()
 		COPY_V2A(v_ilv, v_RLC_ilv);
 		COPY_V2A(v_i2v, v_RLC_i2v);
 
-		COPY_V2A(v_vvd,v_RLC_vvd);
+		COPY_V2A(v_share,v_RLC_share);
 		COPY_V2A(v_vv1,v_RLC_vv1);
 		COPY_V2A(v_vv2,v_RLC_vv2);
 		COPY_V2A(v_vj1,v_RLC_vj1);

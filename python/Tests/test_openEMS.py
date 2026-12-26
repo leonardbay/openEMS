@@ -17,6 +17,7 @@
 #
 
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -27,7 +28,9 @@ import h5py
 import numpy as np
 
 from CSXCAD import ContinuousStructure
+from CSXCAD.CSProperties import ABCtype
 from openEMS.openEMS import openEMS
+from openEMS.physical_constants import C0
 
 
 def _make_csx_with_grid():
@@ -79,6 +82,10 @@ class Test_Constructor(unittest.TestCase):
 
     def test_cell_constant_material(self):
         fdtd = openEMS(CellConstantMaterial=1)
+        self.assertIsNotNone(fdtd)
+
+    def test_seamless_metal(self):
+        fdtd = openEMS(SeamlessMetal=True)
         self.assertIsNotNone(fdtd)
 
     def test_multigrid(self):
@@ -232,6 +239,42 @@ class Test_SetCSX(unittest.TestCase):
             self.fdtd.CreateNF2FFBox()
 
 
+class Test_AbsorbingSheet(unittest.TestCase):
+    """A local absorbing sheet reads the fields in front of it: these lines must exist, else it is skipped."""
+
+    def _is_used(self, line, positive, abc_type):
+        """ Does openEMS use a sheet on this z line of a mesh with the z lines 0 to 5? If not, it has to say so. """
+        fdtd = openEMS(NrTS=100)
+        fdtd.SetGaussExcite(10e6, 9e6)
+        fdtd.SetBoundaryCond(['PEC']*6)
+        csx = ContinuousStructure()
+        fdtd.SetCSX(csx)
+        for n in range(3):
+            csx.GetGrid().SetLines(n, np.arange([7, 8, 6][n]))
+        csx.AddExcitation('src', exc_type=0, exc_val=[1, 0, 0]).AddBox([1, 1, 3], [4, 4, 3])
+        sheet = csx.AddAbsorbingBC('sheet', NormalSignPositive=positive, AbsorbingBoundaryType=abc_type,
+                                   PhaseVelocity=C0).AddBox([0, 0, line], [5, 5, line])
+        cwd, stderr = os.getcwd(), os.dup(2)   # Run() changes into the simulation path
+        with tempfile.TemporaryDirectory() as path, tempfile.TemporaryFile() as log:
+            os.dup2(log.fileno(), 2)
+            try:
+                self.assertEqual(fdtd.Run(path, setup_only=True, verbose=0), 0)
+            finally:
+                os.dup2(stderr, 2)
+                os.close(stderr)
+                os.chdir(cwd)
+            log.seek(0)
+            self.assertEqual(b'faces the outside' in log.read(), not sheet.GetPrimitiveUsed())
+        return sheet.GetPrimitiveUsed()
+
+    def test_sheet_at_the_edge(self):
+        mur, super_abs = ABCtype.MUR_1ST, ABCtype.MUR_1ST_SA
+        for positive, abc_type, lines in ((False, mur, [1, 2, 3, 4, 5]), (False, super_abs, [2, 3, 4, 5]),
+                                          (True, mur, [0, 1, 2, 3, 4]), (True, super_abs, [0, 1, 2, 3, 4])):
+            used = [line for line in range(6) if self._is_used(line, positive, abc_type)]
+            self.assertEqual(used, lines, f'normal positive: {positive}, type: {abc_type}')
+
+
 class Test_CreateNF2FFBox(unittest.TestCase):
     """The recording directions are derived from the boundary conditions, but
     must be overridable: an antenna whose feed crosses one face needs that
@@ -256,6 +299,66 @@ class Test_CreateNF2FFBox(unittest.TestCase):
         nf2ff = self.fdtd.CreateNF2FFBox('nf2ff', self.start, self.stop)
         self.assertEqual(list(nf2ff.directions), [True]*4 + [False, True])
         self.assertEqual(list(nf2ff.mirror), [0, 0, 0, 0, 1, 0])
+
+
+class Test_LumpedRLC(unittest.TestCase):
+    """A lumped element with an L has no PML version: one that touches the PML is skipped."""
+
+    def _is_skipped(self, fdtd):
+        """ Set openEMS up without a run: does it say that it skips the element 'rlc'? """
+        cwd, stderr = os.getcwd(), os.dup(2)   # Run() changes into the simulation path
+        with tempfile.TemporaryDirectory() as path, tempfile.TemporaryFile() as log:
+            os.dup2(log.fileno(), 2)
+            try:
+                self.assertEqual(fdtd.Run(path, setup_only=True, verbose=0), 0)
+            finally:
+                os.dup2(stderr, 2)
+                os.close(stderr)
+                os.chdir(cwd)
+            log.seek(0)
+            return re.search(rb'touches the PML.* ID: \d+ @ Property: rlc', log.read()) is not None
+
+    def _is_used(self, n, line, bc):
+        """ Does openEMS use an element along x that starts at this line of axis n, 2 cells long and 1 cell wide?
+            If not, it has to say so. bc: the lower and upper boundary """
+        fdtd = openEMS(NrTS=100)
+        fdtd.SetGaussExcite(1e9, 1e9)
+        fdtd.SetBoundaryCond(bc*3)
+        csx = ContinuousStructure()
+        fdtd.SetCSX(csx)
+        csx.GetGrid().SetDeltaUnit(1e-3)
+        for a in range(3):
+            csx.GetGrid().SetLines(a, np.arange(17))
+        csx.AddExcitation('src', exc_type=0, exc_val=[0, 0, 1]).AddBox([8, 8, 8], [8, 8, 9])
+        start = np.array([8, 7, 7])
+        start[n] = line
+        element = csx.AddLumpedElement('rlc', ny='x', R=50, L=1e-9).AddBox(start, start + [2, 1, 1])
+        self.assertEqual(self._is_skipped(fdtd), not element.GetPrimitiveUsed())
+        return element.GetPrimitiveUsed()
+
+    def test_element_at_the_pml(self):
+        # PML_4: the lines 0 to 4 or 12 to 16; two PML_8 do not fit into the mesh and are dropped
+        for bc, lines in ((['PML_4', 'MUR'], range(5, 15)), (['PEC', 'PML_4'], range(0, 11)),
+                          (['PML_8', 'PML_8'], range(0, 15))):
+            for n in range(3):
+                used = [line for line in range(15) if self._is_used(n, line, bc)]
+                self.assertEqual(used, list(lines), f'axis {n}, {bc}')
+
+    def test_element_at_the_pml_of_the_inner_grid(self):
+        # a cylindrical multi-grid: its inner grid, here up to r=10, has PML extensions of its own
+        for line, skipped in ((4, True), (5, False), (11, False), (12, True)):
+            fdtd = openEMS(NrTS=100, CoordSystem=1, MultiGrid=[10])
+            fdtd.SetGaussExcite(1e9, 1e9)
+            fdtd.SetBoundaryCond(['PEC', 'MUR', 'PEC', 'PEC', 'PML_4', 'PML_4'])
+            csx = ContinuousStructure(CoordSystem=1)
+            fdtd.SetCSX(csx)
+            csx.GetGrid().SetDeltaUnit(1e-3)
+            csx.GetGrid().SetLines('r', np.arange(4, 21))
+            csx.GetGrid().SetLines('a', np.linspace(-np.pi, np.pi, 33))
+            csx.GetGrid().SetLines('z', np.arange(17))
+            csx.AddExcitation('src', exc_type=0, exc_val=[0, 0, 1]).AddBox([7, 0, 8], [7, 0, 9])
+            csx.AddLumpedElement('rlc', ny='z', R=50, L=1e-9).AddBox([6, 0, line], [6, 0, line+1])
+            self.assertEqual(self._is_skipped(fdtd), skipped, f'z line {line}')
 
 
 class Test_AddLumpedPort(unittest.TestCase):
@@ -327,6 +430,27 @@ class Test_Run(unittest.TestCase):
         finally:
             os.environ.pop('OPENEMS_AVAILABLE_MEMORY', None)
 
+    def test_closed_alpha_dump(self):
+        # a dump of a closed cylindrical mesh says if it goes once around, the NF2FF needs it
+        fdtd = openEMS(NrTS=10, EndCriteria=0, CoordSystem=1)
+        fdtd.SetGaussExcite(1e9, 1e9)
+        fdtd.SetBoundaryCond(['PEC'] * 6)
+        csx = ContinuousStructure(CoordSystem=1)
+        fdtd.SetCSX(csx)
+        grid = csx.GetGrid()
+        grid.SetDeltaUnit(1e-3)
+        grid.SetLines('r', np.arange(11))
+        grid.SetLines('a', np.linspace(-np.pi, np.pi, 17))
+        grid.SetLines('z', np.arange(11))
+        csx.AddExcitation('ex', 0, [0, 0, 1]).AddBox([3, 0, 3], [3, 0, 5])
+        for name, a0, a1 in (('circle', -np.pi, np.pi), ('circle_0', 0, 2*np.pi), ('half', -np.pi/2, np.pi/2)):
+            csx.AddDump(name, dump_type=0, dump_mode=1, file_type=1).AddBox([1, a0, 2], [8, a1, 2])
+        fdtd.Run('sim', verbose=0)
+        for name, lines, closed in (('circle', 16, True), ('circle_0', 16, True), ('half', 9, False)):
+            with h5py.File(name + '.h5', 'r') as h:
+                self.assertEqual(len(h['Mesh/alpha']), lines)
+                self.assertEqual(bool(h['Mesh'].attrs['closed_alpha']), closed)
+
     def test_flush_to_zero_restored(self):
         # the engines flush denormals to zero during the run only, not in the calling process
         tiny = np.float32(1e-39)   # a float32 denormal
@@ -336,6 +460,51 @@ class Test_Run(unittest.TestCase):
         csx.AddExcitation('exc', exc_type=0, exc_val=[0, 0, 1]).AddBox([0, 0, -2], [0, 0, 2])
         self.fdtd.Run('sim', verbose=0)
         self.assertGreater(tiny*np.float32(2), 0)
+
+    def test_mur_boundaries_that_meet(self):
+        # where two Mur walls meet, E along the shared line must be close to E one cell further
+        # on the wall
+        self.fdtd.SetNumberOfTimeSteps(500)
+        self.fdtd.SetBoundaryCond(['MUR', 'PEC', 'MUR', 'PEC', 'PEC', 'MUR'])
+        csx = self.fdtd.GetCSX()
+        csx.GetGrid().SetLines('z', np.linspace(-40, 40, 9))
+        csx.AddExcitation('exc', exc_type=0, exc_val=[1, 1, 1]).AddBox([-10]*3, [10]*3)
+        # points on the shared line along each axis, and a cell further on the wall
+        points = [(0, [45, -50, 40], [45, -50, 30]),     # in the last cell of the line
+                  (0, [-45, -50, 40], [-45, -50, 30]),   # in the first one
+                  (1, [-50, 45, 40], [-40, 45, 40]),
+                  (1, [-50, -45, 40], [-40, -45, 40]),
+                  (2, [-50, -50, -15], [-50, -40, -15])]
+        for k, (_, *pair) in enumerate(points):
+            for i in range(2):
+                csx.AddProbe('e{}_{}'.format(k, i), p_type=2).AddPoint(pair[i])
+        self.fdtd.Run('sim', verbose=0)
+        for k, (n, point, _) in enumerate(points):
+            line, further = [np.abs(np.loadtxt('e{}_{}'.format(k, i), comments='%')[:, 1+n]).max() for i in range(2)]
+            with self.subTest(point=point):
+                self.assertAlmostEqual(line/further, 1, delta=0.02)
+
+    def test_unstable_run(self):
+        # a run whose fields overflow ends early and with an error, but its results are written
+        self.fdtd.SetNumberOfTimeSteps(1000)
+        self.fdtd.SetTimeStep(2e-11)   # over twice the largest stable one
+        csx = self.fdtd.GetCSX()
+        csx.AddExcitation('exc', exc_type=0, exc_val=[0, 0, 1]).AddBox([0, 0, -2], [0, 0, 2])
+        csx.AddDump('Ef', dump_type=10, frequency=[1e9], file_type=1).AddBox([-50, -50, 0], [50, 50, 0])
+        early = r'unstable.* before timestep \d{2,3},'
+        with self.assertRaisesRegex(RuntimeError, early):
+            self.fdtd.Run('sim', verbose=0)
+        with h5py.File(os.path.join(self.tmp.name, 'sim', 'Ef.h5'), 'r') as h:
+            self.assertIn('/FieldData/FD/f0', h)   # written after the last timestep
+        self.fdtd.SetGaussExcite(1e8, 1e8)   # the energy is NaN already at its first evaluation
+        with self.assertRaisesRegex(RuntimeError, early):
+            self.fdtd.Run('sim', verbose=0)
+        self.fdtd.SetSinusExcite(5e8)   # the overflow is within its first period, before the first steady state check
+        with self.assertRaisesRegex(RuntimeError, early):
+            self.fdtd.Run('sim', verbose=0)
+        self.fdtd.SetNumberOfTimeSteps(90)   # less than one period: the run ends before that check
+        with self.assertRaisesRegex(RuntimeError, 'unstable'):
+            self.fdtd.Run('sim', verbose=0)
 
 
 _NUM_THREADS_SCRIPT = """

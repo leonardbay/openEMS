@@ -44,6 +44,7 @@ public:
 
 	//! The engine of every grid level
 	virtual void SetEngineType(Engine_Types::EngineType type);
+	virtual void SetSeamlessMetal(bool val);
 	virtual Engine* CreateEngine();
 
 	virtual bool SetGeometryCSX(ContinuousStructure* geo);
@@ -79,6 +80,7 @@ protected:
 	virtual void Reset();
 
 	virtual bool SetupCSXGrid(CSRectGrid* grid);
+	virtual unsigned int GetCoarseLines() const {return m_Split_Pos;}
 
 	virtual int CalcECOperator( DebugFlags debugFlags = None );
 

@@ -106,7 +106,7 @@ struct Op_LumpedRLC
 	CM_GLOBAL float* volt;
 	CM_GLOBAL const uint64_t* index;
 	CM_GLOBAL const float *ilv, *i2v;
-	CM_GLOBAL const float *vvd, *vv1, *vv2, *vj1, *vj2;   //!< the node voltage, see Operator_Ext_LumpedRLC
+	CM_GLOBAL const float *share, *vv1, *vv2, *vj1, *vj2;   //!< the node voltage, see Operator_Ext_LumpedRLC
 	CM_GLOBAL const float *jv0, *jv1, *jv2, *jj1, *jj2;   //!< the current J of a series element
 	CM_GLOBAL float* Il;
 	CM_GLOBAL float *Vd0, *Vd1, *Vd2;   //!< the rings at this timestep: ts, ts-1, ts-2
@@ -120,9 +120,12 @@ struct Op_LumpedRLC
 		case 0: Il[n] += (i2v[n])*(ilv[n])*Vd1[n]; break;
 		case 1: Vd0[n] = volt[index[n]]; break;
 		case 2:
-			Vd0[n] = (vvd[n])*(Vd0[n] - Il[n] + (vv1[n])*Vd1[n] + (vv2[n])*Vd2[n] + (vj1[n])*J1[n] + (vj2[n])*J2[n]);
+		{
+			const float Y = Vd0[n] - Il[n] + (vv1[n])*Vd1[n] + (vv2[n])*Vd2[n] + (vj1[n])*J1[n] + (vj2[n])*J2[n];
+			Vd0[n] = Y - (share[n])*Y;
 			J0[n] = (jv0[n])*Vd0[n] + (jv1[n])*Vd1[n] + (jv2[n])*Vd2[n] + (jj1[n])*J1[n] + (jj2[n])*J2[n];
 			break;
+		}
 		default: volt[index[n]] = Vd0[n]; break;
 		}
 	}
@@ -284,7 +287,7 @@ struct Op_Dispersive
 	CM_GLOBAL const float* k_int;     //!< v_int_ADE (i_int_ADE); Debye: v_relax_ADE per pole
 	CM_GLOBAL const float* k_ext;     //!< v_ext_ADE (i_ext_ADE); Debye: v_drive_ADE per pole
 	CM_GLOBAL const float* k_lor;     //!< v_Lor_ADE (i_Lor_ADE)
-	CM_GLOBAL const float* solve;     //!< Debye: v_solve_ADE
+	CM_GLOBAL const float* share;     //!< Debye: v_share_ADE
 	uint64_t sN;                      //!< the nodes of a component
 	uint64_t count;                   //!< the points
 	uint32_t poles;                   //!< Debye
@@ -327,7 +330,8 @@ struct Op_Dispersive
 			}
 			case 2:
 			{
-				const float v = (f - pre[j])*solve[j];
+				const float y = f - pre[j];
+				const float v = y - share[j]*y;
 				ade[j] = f - v;
 				for (uint64_t k=0; k<poles; ++k)
 				{

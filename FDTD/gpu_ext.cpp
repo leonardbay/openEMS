@@ -338,7 +338,7 @@ public:
 		m_Op.index = Upload(m_B, m_List.Sorted(flat));
 		m_Op.ilv = up(op->v_RLC_ilv);
 		m_Op.i2v = up(op->v_RLC_i2v);
-		m_Op.vvd = up(op->v_RLC_vvd);
+		m_Op.share = up(op->v_RLC_share);
 		m_Op.vv1 = up(op->v_RLC_vv1);
 		m_Op.vv2 = up(op->v_RLC_vv2);
 		m_Op.vj1 = up(op->v_RLC_vj1);
@@ -681,7 +681,7 @@ public:
 		ord.op.poles = op->m_PoleCount;
 		ord.op.k_int = Upload(m_B, Gather(ord, op->m_PoleCount, op->v_relax_ADE));
 		ord.op.k_ext = Upload(m_B, Gather(ord, op->m_PoleCount, op->v_drive_ADE));
-		ord.op.solve = Upload(m_B, Gather(ord, 1, &op->v_solve_ADE));
+		ord.op.share = Upload(m_B, Gather(ord, 1, &op->v_share_ADE));
 		ord.op.pole = Upload(m_B, std::vector<float>(3*ord.op.count*op->m_PoleCount, 0.0f));
 		ord.op.pre = Upload(m_B, std::vector<float>(3*ord.op.count, 0.0f));
 	}

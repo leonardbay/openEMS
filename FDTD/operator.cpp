@@ -35,12 +35,15 @@
 #include "extensions/operator_ext_excitation.h"
 #include "Common/processfields.h"
 #include "tools/vtk_file_writer.h"
+#include "surface_snap.h"
+#include "CSPropMetal.h"
 #include "fparser.hh"
 #include "extensions/operator_ext_excitation.h"
 
 #include "CSPrimBox.h"
 #include "CSPrimCurve.h"
 
+#include "CSPropExcitation.h"
 #include "CSPropMaterial.h"
 #include "CSPropLumpedElement.h"
 
@@ -1829,6 +1832,19 @@ bool Operator::Calc_EffMatPos(int ny, const unsigned int* pos, double* EffMat, c
 	}
 }
 
+double Operator::SetLumpedEdge(int n, const unsigned int pos[3], double C, double G)
+{
+	const auto edge = m_LumpedEdges.emplace(3*GetECIndex(pos) + n, GetEC(EC_CAP, n, pos));
+	if (edge.second && (G<0))
+		G = 0;   // not the conductivity of the material
+	const double C_cell = edge.first->second;
+	const double ec[4] = {std::max(C, C_cell), G, 0, 0};
+	const unsigned int mask = ((C>0) ? (1u<<EC_CAP) : 0) | ((G>=0) ? (1u<<EC_CON) : 0);
+	if (mask)
+		SetEC(n, pos, mask, ec);
+	return GetEC(EC_CAP, n, pos);
+}
+
 bool Operator::Calc_LumpedElements()
 {
 	std::vector<CSProperties*> props = CSX->GetPropertyByType(CSProperties::LUMPED_ELEMENT);
@@ -1923,16 +1939,8 @@ bool Operator::Calc_LumpedElements()
 				if (R>0)
 					kappa = 1 / R / unitGC;
 				if (C>0)
-				{
 					epsilon =  C / unitGC;
-
-					if (epsilon< EPS0)
-					{
-						cerr << "Operator::Calc_LumpedElements(): Warning: Lumped Element capacity is too small for its size! skipping. "
-								<< " ID: " << prims.at(bn)->GetID() << " @ Property: " << PLE->GetName() << endl;
-						C = 0;
-					}
-				}
+				bool smallC = false;
 
 				for (pos[ny]=uiStart[ny];pos[ny]<uiStop[ny];++pos[ny])
 				{
@@ -1940,10 +1948,9 @@ bool Operator::Calc_LumpedElements()
 					{
 						for (pos[nyPP]=uiStart[nyPP];pos[nyPP]<=uiStop[nyPP];++pos[nyPP])
 						{
-							const double ec[4] = {epsilon * GetEdgeArea(ny,pos)/GetEdgeLength(ny,pos), kappa * GetEdgeArea(ny,pos)/GetEdgeLength(ny,pos), 0, 0};
-							const unsigned int mask = ((C>0) ? (1u<<EC_CAP) : 0) | ((R>0) ? (1u<<EC_CON) : 0);
-							if (mask)
-								SetEC(ny, pos, mask, ec);
+							const double A_l = GetEdgeArea(ny,pos)/GetEdgeLength(ny,pos);
+							const double C_edge = SetLumpedEdge(ny, pos, epsilon*A_l, (R>0) ? kappa*A_l : -1);
+							smallC |= (C>0) && (C_edge > epsilon*A_l*(1+1e-6));
 
 							if (R==0) //make lumped element a PEC if resistance is zero
 							{
@@ -1955,6 +1962,9 @@ bool Operator::Calc_LumpedElements()
 						}
 					}
 				}
+				if (smallC)
+					cerr << "Operator::Calc_LumpedElements(): Warning: Lumped Element capacity is smaller than that of its mesh cells, using the capacity of the cells. "
+							<< " ID: " << prims.at(bn)->GetID() << " @ Property: " << PLE->GetName() << endl;
 
 				// setup metal caps
 				if (caps)
@@ -2023,6 +2033,7 @@ void Operator::Init_EC(bool dense)
 	InitGeometry();
 	FreeEC();
 	FreeECTable();
+	m_LumpedEdges.clear();
 	m_ECZeroLines = 0;
 	const size_t nodes = MainOp->GetSize();
 	m_ECTableLimit = GetECTableLimit(nodes);
@@ -2260,6 +2271,12 @@ std::vector<CSPrimitives*> Operator::GetPrimitivesBoundBox(int posX, int posY, i
 			boundBox[2*n]   = this->GetDiscLine(n, std::max(0, BBpos[n]-1));
 			boundBox[2*n+1] = this->GetDiscLine(n, std::min(int(numLines[n])-1, BBpos[n]+1));
 		}
+		// one cell beyond the mesh: the material of the last line is also taken from outside of it
+		int last = (int)numLines[n]-1;
+		if (BBpos[n]<=0)                          // the first line or the whole axis
+			boundBox[2*n]   -= this->GetDiscLine(n,1) - this->GetDiscLine(n,0);
+		if ((BBpos[n]<0) || (BBpos[n]==last))     // the last line or the whole axis
+			boundBox[2*n+1] += this->GetDiscLine(n,last) - this->GetDiscLine(n,last-1);
 	}
 
 	std::vector<CSPrimitives*> vPrim = this->CSX->GetPrimitivesByBoundBox(boundBox, true, type);
@@ -2499,6 +2516,38 @@ double Operator::CalcTimestep_Var3()
 bool Operator::CalcPEC()
 {
 	unsigned int numThreads = GetBuildThreads();
+
+	std::vector<CSProperties*> seamless;
+	for (CSProperties* prop : CSX->GetPropertyByType(CSProperties::METAL))
+	{
+		CSPropMetal* metal = prop->ToMetal();
+		if (metal==NULL)
+			continue;
+		if (metal->GetType()==CSProperties::METAL)
+		{
+			if (metal->GetSeamless(m_SeamlessMetal))
+				seamless.push_back(metal);
+		}
+		else if (metal->GetSeamless())
+			cerr << "Operator::CalcPEC: Warning: seamless is not supported for the conducting sheet \"" << metal->GetName() << "\", it is meshed by its edges" << endl;
+	}
+	std::unique_ptr<SurfaceSnap> snap;
+	if (!seamless.empty())
+	{
+		std::vector<double> lines[3];
+		for (int n=0; n<3; ++n)
+			lines[n].assign(discLines[n], discLines[n]+numLines[n]);
+		unsigned int first, last;
+		bool closed = GetClosedMeshLines(1, first, last);
+		if (closed)
+			lines[1].resize(last+1);
+		snap.reset(new SurfaceSnap(CSX, lines, numThreads, m_MeshType, closed));
+		snap->Run(seamless);
+		if (g_settings.GetVerboseLevel()>0)
+			snap->ShowStat(cout);
+		m_Snap = snap.get();
+	}
+
 	std::vector<unsigned int> start, stop;
 	CalcStartStopLines(numThreads, start, stop);
 
@@ -2520,8 +2569,17 @@ bool Operator::CalcPEC()
 	}
 
 	CalcPEC_Curves();
+	CalcPEC_Sources();
+	m_Snap = NULL;
+	m_SnapLineEdges.clear();
 
 	return true;
+}
+
+void Operator::SetPEC(int n, const unsigned int pos[3])
+{
+	SetVV(n, pos[0], pos[1], pos[2], 0);
+	SetVI(n, pos[0], pos[1], pos[2], 0);
 }
 
 void Operator::CalcPEC_Range(unsigned int startX, unsigned int stopX, unsigned int* counter)
@@ -2541,16 +2599,25 @@ void Operator::CalcPEC_Range(unsigned int startX, unsigned int stopX, unsigned i
 			{
 				for (int n=0; n<3; ++n)
 				{
-					GetYeeCoords(n,pos,coord,false);
-					CSProperties* prop = CSX->GetPropertyByCoordPriority(coord, vPrims, true);
-					if (prop)
+					// on or inside seamless metal, or in metal that is meshed by its edges
+					bool pec = m_Snap && m_Snap->IsConductorEdge(n, pos);
+					if (!pec || m_Snap->HasEdgePrimitives())
 					{
-						if (prop->GetType()==CSProperties::METAL) //set to PEC
+						GetYeeCoords(n,pos,coord,false);
+						CSPrimitives* prim = NULL;
+						CSProperties* prop = CSX->GetPropertyByCoordPriority(coord, vPrims, false, &prim);
+						// a snapped primitive is used if it gave something, not by the edges in it
+						if (prop && !(m_Snap && m_Snap->IsSnapped(prim)))
 						{
-							SetVV(n,pos[0],pos[1],pos[2], 0 );
-							SetVI(n,pos[0],pos[1],pos[2], 0 );
-							++counter[n];
+							if (!prim->GetPrimitiveUsed())
+								prim->SetPrimitiveUsed(true);
+							pec |= prop->GetType()==CSProperties::METAL;
 						}
+					}
+					if (pec) //set to PEC
+					{
+						SetPEC(n, pos);
+						++counter[n];
 					}
 				}
 			}
@@ -2564,6 +2631,11 @@ void Operator::CalcPEC_Curves()
 	double p1[3];
 	double p2[3];
 	Grid_Path path;
+	auto setPEC = [&](size_t t) {
+		const unsigned int pos[3] = {path.posPath[0].at(t), path.posPath[1].at(t), path.posPath[2].at(t)};
+		SetPEC(path.dir.at(t), pos);
+		++m_Nr_PEC[path.dir.at(t)];
+	};
 	std::vector<CSProperties*> vec_prop = CSX->GetPropertyByType(CSProperties::METAL);
 	for (size_t p=0; p<vec_prop.size(); ++p)
 	{
@@ -2582,15 +2654,116 @@ void Operator::CalcPEC_Curves()
 					if (path.dir.size()>0)
 						prim->SetPrimitiveUsed(true);
 					for (size_t t=0; t<path.dir.size(); ++t)
-					{
-						SetVV(path.dir.at(t),path.posPath[0].at(t),path.posPath[1].at(t),path.posPath[2].at(t), 0 );
-						SetVI(path.dir.at(t),path.posPath[0].at(t),path.posPath[1].at(t),path.posPath[2].at(t), 0 );
-						++m_Nr_PEC[path.dir.at(t)];
-					}
+						setPEC(t);
 				}
 			}
 		}
 	}
+	if (!m_Snap)
+		return;
+	// the thin bodies of seamless metal: unlike a curve only where they win by their priority
+	for (const SurfaceSnap::Segment& seg : m_Snap->GetSegments())
+	{
+		TransformCoordSystem(seg.p[0], p1, CARTESIAN, m_MeshType);
+		TransformCoordSystem(seg.p[1], p2, CARTESIAN, m_MeshType);
+		path = FindPath(p1,p2);
+		for (size_t t=0; t<path.dir.size(); ++t)
+		{
+			unsigned int pos[3] = {path.posPath[0].at(t), path.posPath[1].at(t), path.posPath[2].at(t)};
+			double coord[3];
+			GetYeeCoords(path.dir.at(t), pos, coord, false);
+			TransformCoordSystem(coord, coord, m_MeshType, CARTESIAN);
+			if (!m_Snap->SegmentWins(seg, coord))
+				continue;
+			setPEC(t);
+			CSPrimitives* prim = m_Snap->GetPrimitive(seg);
+			prim->SetPrimitiveUsed(true);
+			auto edge = m_SnapLineEdges.insert(std::make_pair(3*GetECIndex(pos)+path.dir.at(t), prim->GetPriority())).first;
+			edge->second = std::max(edge->second, prim->GetPriority());
+		}
+	}
+}
+
+void Operator::CalcPEC_Sources()
+{
+	m_SourceTaken.clear();
+	if (!m_Snap)
+		return;
+	const CSProperties::PropertyType solid = (CSProperties::PropertyType)(CSProperties::MATERIAL | CSProperties::METAL);
+	std::vector<SurfaceSnap::Edge> edges;
+	std::vector<int> prio;      // of the source
+	auto add = [&](CSPrimitives* prim, int n, unsigned int pos[3], const std::vector<CSPrimitives*>& vPrims) {
+		CSPropExcitation* exc = prim->GetProperty()->ToExcitation();
+		if (!exc || !exc->GetEnabled() || (exc->GetExcitType()!=0) || !exc->GetActiveDir(n))
+			return;
+		double coord[3];
+		GetYeeCoords(n, pos, coord, false);
+		CSProperties* prop = CSX->GetPropertyByCoordPriority(coord, vPrims, false);
+		if (prop && (prop->GetType()==CSProperties::METAL))
+			return;
+		SurfaceSnap::Edge e = {n, {pos[0], pos[1], pos[2]}};
+		edges.push_back(e);
+		prio.push_back(prim->GetPriority());
+	};
+	// a closed mesh has no border in alpha and none at the axis
+	unsigned int first, last;
+	const bool closed = GetClosedMeshLines(1, first, last), axis = closed && (discLines[0][0]==0);
+	auto snapped = [&](int n, const unsigned int pos[3]) {
+		for (int m=0; m<3; ++m)
+			if ((m!=n) && !(closed && (m==1)) && (((pos[m]==0) && !(axis && (m==0))) || (pos[m]+1==numLines[m])))
+				return false;
+		return m_Snap->IsConductorEdge(n, pos) || (m_SnapLineEdges.count(3*GetECIndex(pos)+n)>0);
+	};
+
+	unsigned int pos[3];
+	for (pos[0]=0; pos[0]<numLines[0]; ++pos[0])
+		for (pos[1]=0; pos[1]<numLines[1]; ++pos[1])
+		{
+			std::vector<CSPrimitives*> vSource = GetPrimitivesBoundBox(pos[0], pos[1], -1, CSProperties::EXCITATION), vPrims;
+			if (vSource.empty())
+				continue;
+			vPrims = GetPrimitivesBoundBox(pos[0], pos[1], -1, solid);
+			for (pos[2]=0; pos[2]<numLines[2]; ++pos[2])
+				for (int n=0; n<3; ++n)
+				{
+					double coord[3];
+					CSPrimitives* prim = NULL;
+					if (snapped(n, pos) && GetYeeCoords(n, pos, coord, false) && CSX->GetPropertyByCoordPriority(coord, vSource, false, &prim))
+						add(prim, n, pos, vPrims);
+				}
+		}
+	for (CSProperties* prop : CSX->GetPropertyByType(CSProperties::EXCITATION))
+		for (CSPrimitives* prim : prop->GetAllPrimitives())
+		{
+			CSPrimCurve* curv = prim->ToCurve();
+			for (size_t i=1; curv && (i<curv->GetNumberOfPoints()); ++i)
+			{
+				double p1[3], p2[3];
+				curv->GetPoint(i-1, p1, m_MeshType);
+				curv->GetPoint(i, p2, m_MeshType);
+				Grid_Path path = FindPath(p1, p2);
+				for (size_t t=0; t<path.dir.size(); ++t)
+				{
+					for (int m=0; m<3; ++m)
+						pos[m] = path.posPath[m].at(t);
+					if (snapped(path.dir.at(t), pos))
+						add(prim, path.dir.at(t), pos, GetPrimitivesBoundBox(pos[0], pos[1], pos[2], solid));
+				}
+			}
+		}
+
+	std::vector<int> metal = m_Snap->GetPriorities(edges);
+	for (size_t i=0; i<edges.size(); ++i)
+	{
+		size_t key = 3*GetECIndex(edges[i].pos)+edges[i].n;
+		auto line = m_SnapLineEdges.find(key);
+		if (line!=m_SnapLineEdges.end())
+			metal[i] = m_Snap->IsConductorEdge(edges[i].n, edges[i].pos) ? std::max(metal[i], line->second) : line->second;
+		if (metal[i]>=prio[i])
+			m_SourceTaken.insert(key);
+	}
+	if (!m_SourceTaken.empty() && (g_settings.GetVerboseLevel()>0))
+		cout << " Seamless metal: takes " << m_SourceTaken.size() << " edges of a source next to it" << endl;
 }
 
 Operator_Ext_Excitation* Operator::GetExcitationExtension() const

@@ -80,5 +80,17 @@ class Test_Resume(unittest.TestCase):
             _build(nrts=80).Run(self.path, resume='checkpoint.oems')
 
 
+    def test_overflowed_slice_saves_no_state(self):
+        # fields that overflowed before the stop end the slice with the error of an unbroken run, and no state is
+        # saved to resume: at five times the largest stable timestep they overflow within 20 timesteps, and the stop
+        # at 100 comes before the first look at the energy, once per period of the sine (500 timesteps)
+        fdtd = _build(nrts=1000)
+        fdtd.SetTimeStep(2e-11)
+        fdtd.SetSinusExcite(1e8)
+        with self.assertRaisesRegex(RuntimeError, 'unstable'):
+            fdtd.Run(self.path, stop_at=100)
+        self.assertFalse(fdtd.Stopped())
+        self.assertFalse(os.path.exists(os.path.join(self.path, 'checkpoint.oems')))
+
 if __name__ == '__main__':
     unittest.main()

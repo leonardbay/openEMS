@@ -17,7 +17,7 @@ end of each section; dates are UTC.
 - Windows 11, WSL2 (kernel 6.18.58.1), Docker 29.9.3; every build and test in a throwaway container.
 - Image: `nvidia/cuda:13.2.0-devel-ubuntu24.04`, CUDA 13.2 (nvcc V13.2.51), HIP headers of ROCm 7.2.4, the GPU engine built
   as HIP on CUDA for sm_120 (`-DOPENEMS_HIP_AS_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=120`), Python 3.12.3, CSXCAD and fparser
-  at their master of 2026-12-02 (from build 16 on, CSXCAD `ff72b26` of 2026-12-18). The Dockerfile: the build of the fork's working tree with `-DOPENEMS_BUILD_TESTS=ON`.
+  at their master of 2026-12-02 (build 16: CSXCAD `ff72b26` of 2026-12-18; build 17: `ce729a6` of 2026-12-26). The Dockerfile: the build of the fork's working tree with `-DOPENEMS_BUILD_TESTS=ON`.
 - Octave 8.4.0 (Ubuntu 24.04's `octave` and `octave-dev`) in a layer on the dev image, for A5 and H2.
 - Builds: base is upstream's master as forked (`c4f1f50`, v0.37.0-88-gc4f1f50), unchanged. The fork's builds during
   its development are numbered in order: build 1 (the CPU engines), 2 (the GPU engine), 3 (the probe files on resume,
@@ -27,7 +27,9 @@ end of each section; dates are UTC.
   fork-v0.37.0-88-gc4f1f50: only the documents and test tools changed after it. Build 14 is build 13's code merged
   with upstream's `39529db`, which changes no C++: the code of fork-v0.37.0-91-g39529db. Build 15 is build 14 merged
   with upstream's nine commits up to `6890c3a`, with the SYCL backend's state added; build 16 is build 15 merged with
-  upstream's two commits up to `37022fc`: the code of fork-v0.37.0-102-g37022fc.
+  upstream's two commits up to `37022fc`: the code of fork-v0.37.0-102-g37022fc. Build 17 is build 16 merged with
+  upstream's 25 commits up to `dcb4af7`, and a slice whose fields overflowed saves no state: the code of
+  fork-v0.37.0-127-gdcb4af7.
 
 ## Engines and where they ran
 
@@ -610,6 +612,31 @@ board of B1's small test has a conducting sheet on top, so its runs cover the ch
 | A1: the Python unit tests | 327 run, OK (1 skipped): upstream's new conducting-sheet test included |
 | A1: `run_testsuite.py --unittests --engine=sse` | 39 pass in 178 s |
 | B1's small board (fork/tools/resume_test.py): unbroken against slices | equal bit for bit on `basic`, `sse`, `cpu`, `gpu-reference` and `gpu` (M1's RTX 5080) |
+
+### The fourth release: build 17 (fork-v0.37.0-127-gdcb4af7, M1, 12-26)
+
+Build 16 merged with upstream's 25 commits up to `dcb4af7`. Two conflicts, both resolved by keeping both sides: the
+dump files' new `closed_alpha` attribute goes with the header that a resumed dump keeps (Common/processfields.cpp), and
+upstream's check for overflowed fields stands beside the slices' stop (openems.cpp). One change of this fork: a slice
+whose fields overflowed after the loop's last look at the energy saves no state and ends with upstream's error.
+
+The state review: lumped RLC elements and Debye materials compute with another coefficient (the poles' share instead of
+a factor near 1), which every slice sets up again; seamless metal, the lumped elements' edges, the excitation, the Mur,
+absorbing-sheet and cylindrical fixes act on the setup; the probes' closed boxes come from the mesh. Nothing new changes
+during a run, so the state a run saves is the same. The tests cover what upstream changed: its samples with Debye,
+Drude and Lorentz materials, lumped elements in and out of materials, cylindrical meshes, seamless metal, Mur, absorbing
+sheets and waveguide ports.
+
+| Test | Result |
+|---|---|
+| A1: `ctest` | 4 of 4 pass |
+| A1: the Python unit tests | 338 run, OK (1 skipped): upstream's new overflow test and this fork's `test_overflowed_slice_saves_no_state` included |
+| the new overflow test on the code before the change | fails: the slice stops, saves its state and raises nothing |
+| A1: `run_testsuite.py --unittests --engine=sse` | 42 pass in 259 s |
+| B1's small board (fork/tools/resume_test.py): unbroken against slices | equal bit for bit on `basic`, `sse`, `cpu`, `gpu-reference` and `gpu` (M1's RTX 5080) |
+| B1 on the 13 samples upstream's changes touch (Debye_Water, Debye_Substrate, Dispersive_Materials, Lumped_In_Material, LumpedRLC, Cylindrical_Axis, Cylindrical_Cavity, Cylindrical_Wire, CircWaveguide, Seamless_Metal, MSL_With_Local_Absorbers, Rect_Waveguide_W_Local_Absorbers, Rect_WG_W_WG_Ports) | 68 simulations on each of the five engines, all equal bit for bit |
+| C1 on the two changed extensions (Debye_Water, LumpedRLC), `sse` and `gpu` | 20 runs, 320 parts of the state zeroed in turn: 217 change the results, the other 103 are all among the parts explained under C1 above |
+| B1's small board on SYCL (`gpu`, the OpenCL CPU device) | equal bit for bit |
 
 ## Incidents
 

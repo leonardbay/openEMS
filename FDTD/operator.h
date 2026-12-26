@@ -32,12 +32,15 @@
 #include <algorithm>
 #include <functional>
 #include <stdexcept>
+#include <unordered_map>
+#include <unordered_set>
 
 class Operator_Extension;
 class Operator_Ext_Excitation;
 class Engine;
 class GPU_Backend;
 class TiXmlElement;
+class SurfaceSnap;
 
 //! Basic FDTD-operator
 class Operator : public Operator_Base
@@ -130,6 +133,9 @@ public:
 
 	//! Set operator to assume a constant material inside a cell (material probing in the cell center)
 	void SetCellConstantMaterial() {m_MatAverageMethod=CentralCell;}
+
+	//! Set whether a metal that does not say so itself (CSPropMetal::SetSeamless()) is meshed without gaps, see SurfaceSnap
+	virtual void SetSeamlessMetal(bool val) {m_SeamlessMetal=val;}
 
 	virtual double GetNumberCells() const;
 
@@ -251,8 +257,23 @@ public:
 	FDTD_FLOAT GetEC(int k, int n, const unsigned int pos[3]) const;
 	//! GetEC() of C and G (\a f 0) or of L and R (\a f 1) of the edge \a n at the node \a pos, in one go
 	void GetECPair(int f, int n, const unsigned int pos[3], FDTD_FLOAT& a, FDTD_FLOAT& b) const;
+	//! Whether a lumped element took the edge \a n at the node \a pos: a material model (dispersive, conducting sheet) must leave it alone
+	bool IsLumpedEdge(int n, const unsigned int pos[3]) const {return m_LumpedEdges.count(3*GetECIndex(pos) + n)>0;}
+	//! Whether seamless metal took the edge \a n at the node \a pos from a soft E-field source next to it: no source there
+	bool IsSourceTaken(int n, const unsigned int pos[3]) const {return (m_SourceTaken.count(3*GetECIndex(pos) + n)>0) && !IsLumpedEdge(n,pos);}
 
 protected:
+	//! Give the edge \a n at the node \a pos to a lumped element with the capacitance \a C and the conductance \a G
+	/*!
+	  The element replaces the material of the edge. Only the capacitance of the cell remains if
+	  \a C is not larger: the timestep is chosen for it, with less the edge is unstable.
+	  A value not given (\a C<=0, \a G<0) stays as an element already on the edge has set it.
+	  As with SetEC(), the caller calls Calc_ECOperatorPos() afterwards.
+	  \return the capacitance of the edge
+	  */
+	double SetLumpedEdge(int n, const unsigned int pos[3], double C, double G);
+	//! the edges of the lumped elements (3*GetECIndex()+n), with the capacitance of the cell
+	std::unordered_map<size_t, FDTD_FLOAT> m_LumpedEdges;
 	//! Set the circuit values of the edge \a n at the node \a pos: bit k (ECValue) of \a mask says which of \a values; the others and the other edges stay
 	/*!
 	  Who changes the circuit values of a node must call Calc_ECOperatorPos() for it afterwards,
@@ -296,6 +317,20 @@ protected:
 	virtual bool CalcPEC();
 	virtual void CalcPEC_Range(unsigned int startX, unsigned int stopX, unsigned int* counter);	//internal to CalcPEC
 	virtual void CalcPEC_Curves();	//internal to CalcPEC
+	//! Make an edge PEC, internal to CalcPEC (from several threads, each with its own lines in the first direction)
+	virtual void SetPEC(int n, const unsigned int pos[3]);
+	//! Find the soft E-field source edges that seamless metal takes, internal to CalcPEC
+	/*!
+	  Source and metal are both looked up at the middle of an edge, but seamless metal also takes edges beside it. A
+	  source drawn next to the metal would act there as a hard source; the metal wins, unless the source has the
+	  higher priority. A source drawn on the metal or on the border of the mesh stays a hard source.
+	  */
+	void CalcPEC_Sources();
+	std::unordered_set<size_t> m_SourceTaken;           //!< these edges (3*GetECIndex()+n)
+	std::unordered_map<size_t,int> m_SnapLineEdges;     //!< while CalcPEC() runs: the edges of thin seamless metal and its priority
+	bool m_SeamlessMetal = false;
+	//! while CalcPEC() runs: the seamless metal, see SurfaceSnap
+	SurfaceSnap* m_Snap = NULL;
 
 	//Calc timestep only internal use
 	int m_TimeStepVar;
