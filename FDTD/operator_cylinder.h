@@ -54,6 +54,9 @@ public:
 	//! Get the coordinates for a given node index and component, according to the cylindrical yee-algorithm. Returns true if inside the FDTD domain.
 	virtual bool GetYeeCoords(int ny, unsigned int pos[3], double* coords, bool dualMesh) const;
 
+	//! Get the mesh delta; the dual mesh of a closed alpha axis wraps
+	virtual double GetDiscDelta(int n, unsigned int pos, bool dualMesh=false) const;
+
 	//! Get the node width for a given direction \a n and a given mesh position \a pos
 	virtual double GetNodeWidth(int ny, const unsigned int pos[3], bool dualMesh = false) const;
 	//! Get the node width for a given direction \a n and a given mesh position \a pos
@@ -103,7 +106,7 @@ protected:
 	Operator_Cylinder();
 	virtual void Init();
 
-	virtual bool SetupCSXGrid(CSRectGrid* grid);
+	virtual void SetupCSXGrid(CSRectGrid* grid);
 
 	//! The edges along a straight line, one path from node to node, also over the seam of a closed mesh and through r=0
 	/*!

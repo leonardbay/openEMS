@@ -161,6 +161,8 @@ void Operator::Init()
 
 	m_Exc = 0;
 	m_TimeStepFactor = 1;
+	for (int n=0; n<6; ++n)
+		m_BC_Size[n] = 0;
 	SetMaterialAvgMethod(QuarterCell);
 }
 
@@ -482,109 +484,40 @@ int Operator::SnapLine2Mesh(const double* start, const double* stop, unsigned in
 Grid_Path Operator::FindPath(double start[], double stop[])
 {
 	Grid_Path path;
-	unsigned int uiStart[3],uiStop[3],currPos[3];
-
-	int ret = SnapLine2Mesh(start, stop, uiStart, uiStop, false, true);
-	if (ret<0)
+	unsigned int currPos[3], uiStop[3];
+	if (SnapLine2Mesh(start, stop, currPos, uiStop, false, true)<0)
 		return path;
 
-	currPos[0]=uiStart[0];
-	currPos[1]=uiStart[1];
-	currPos[2]=uiStart[2];
-	double meshStart[3] = {discLines[0][uiStart[0]], discLines[1][uiStart[1]], discLines[2][uiStart[2]]};
-	double meshStop[3] = {discLines[0][uiStop[0]], discLines[1][uiStop[1]], discLines[2][uiStop[2]]};
-	bool UpDir = false;
-	double foot=0,dist=0,minFoot=0,minDist=0;
-	int minDir=0;
-	unsigned int minPos[3];
-	double startFoot,stopFoot,currFoot;
-	Point_Line_Distance(meshStart,start,stop,startFoot,dist, m_MeshType);
-	Point_Line_Distance(meshStop,start,stop,stopFoot,dist, m_MeshType);
-	currFoot=startFoot;
-	minFoot=startFoot;
-	double P[3];
-
-	while (minFoot<stopFoot)
+	// from node to node, only toward the stop: always to the one nearest to the line
+	while (true)
 	{
-		minDist=1e300;
-		for (int n=0; n<3; ++n) //check all 6 surrounding points
+		int minDir = -1;
+		double minDist = 0;
+		for (int n=0; n<3; ++n)
 		{
-			P[0] = discLines[0][currPos[0]];
-			P[1] = discLines[1][currPos[1]];
-			P[2] = discLines[2][currPos[2]];
-			if (((int)currPos[n]-1)>=0)
+			if (currPos[n]==uiStop[n])
+				continue;
+			double P[3] = {discLines[0][currPos[0]], discLines[1][currPos[1]], discLines[2][currPos[2]]};
+			P[n] = discLines[n][(currPos[n]<uiStop[n]) ? currPos[n]+1 : currPos[n]-1];
+			double foot, dist;
+			Point_Line_Distance(P, start, stop, foot, dist, m_MeshType);
+			if ((minDir<0) || (dist<minDist))
 			{
-				P[n] = discLines[n][currPos[n]-1];
-				Point_Line_Distance(P,start,stop,foot,dist, m_MeshType);
-				if ((foot>currFoot) && (dist<minDist))
-				{
-					minFoot=foot;
-					minDist=dist;
-					minDir = n;
-					UpDir = false;
-				}
-			}
-			if ((currPos[n]+1)<numLines[n])
-			{
-				P[n] = discLines[n][currPos[n]+1];
-				Point_Line_Distance(P,start,stop,foot,dist, m_MeshType);
-				if ((foot>currFoot) && (dist<minDist))
-				{
-					minFoot=foot;
-					minDist=dist;
-					minDir = n;
-					UpDir = true;
-				}
+				minDir = n;
+				minDist = dist;
 			}
 		}
-		minPos[0]=currPos[0];
-		minPos[1]=currPos[1];
-		minPos[2]=currPos[2];
-		if (UpDir)
-		{
-			currPos[minDir]+=1;
-		}
-		else
-		{
-			currPos[minDir]+=-1;
-			minPos[minDir]-=1;
-		}
-		//check validity of current position
-		for (int n=0;n<3;++n)
-			if (currPos[n]>=numLines[n])
-			{
-				cerr << __func__ << ": Error, path went out of simulation domain, skipping path!" << endl;
-				Grid_Path empty;
-				return empty;
-			}
-		path.posPath[0].push_back(minPos[0]);
-		path.posPath[1].push_back(minPos[1]);
-		path.posPath[2].push_back(minPos[2]);
-		currFoot=minFoot;
+		if (minDir<0)
+			return path;
+		const bool up = currPos[minDir]<uiStop[minDir];
+		if (!up)
+			--currPos[minDir];
+		for (int n=0; n<3; ++n)
+			path.posPath[n].push_back(currPos[n]);
 		path.dir.push_back(minDir);
+		if (up)
+			++currPos[minDir];
 	}
-
-	//close missing edges, if currPos is not equal to uiStopPos
-	for (int n=0; n<3; ++n)
-	{
-		if (currPos[n]>uiStop[n])
-		{
-			--currPos[n];
-			path.posPath[0].push_back(currPos[0]);
-			path.posPath[1].push_back(currPos[1]);
-			path.posPath[2].push_back(currPos[2]);
-			path.dir.push_back(n);
-		}
-		else if (currPos[n]<uiStop[n])
-		{
-			path.posPath[0].push_back(currPos[0]);
-			path.posPath[1].push_back(currPos[1]);
-			path.posPath[2].push_back(currPos[2]);
-			path.dir.push_back(n);
-		}
-	}
-
-	return path;
 }
 
 void Operator::SetMaterialAvgMethod(MatAverageMethods method)
@@ -867,25 +800,24 @@ void Operator::DumpMaterial2File(std::string filename)
 	delete vtk_Writer;
 }
 
-bool Operator::SetupCSXGrid(CSRectGrid* grid)
+void Operator::SetupCSXGrid(CSRectGrid* grid)
  {
 	 for (int n=0; n<3; ++n)
 	 {
 		 discLines[n] = grid->GetLines(n,discLines[n],numLines[n],true);
 		 if (numLines[n]<3)
 		 {
-			 cerr << "CartOperator::SetupCSXGrid: you need at least 3 disc-lines in every direction (3D!)!!!" << endl;
+			 const std::string found = std::to_string(numLines[n]) + " in " + GetDirName(n);
 			 Reset();
-			 return false;
+			 throw std::runtime_error("the mesh needs at least 3 mesh lines in every direction, it has " + found);
 		 }
 	 }
 	 MainOp = new AdrOp(numLines[0],numLines[1],numLines[2]);
 	 MainOp->SetGrid(discLines[0],discLines[1],discLines[2]);
 	 if (grid->GetDeltaUnit()<=0)
 	 {
-		 cerr << "CartOperator::SetupCSXGrid: grid delta unit must not be <=0 !!!" << endl;
 		 Reset();
-		 return false;
+		 throw std::runtime_error("the drawing unit of the mesh must be larger than 0");
 	 }
 	 else gridDelta=grid->GetDeltaUnit();
 	 MainOp->SetGridDelta(1);
@@ -893,13 +825,10 @@ bool Operator::SetupCSXGrid(CSRectGrid* grid)
 
 	 //delete the grid clone...
 	 delete grid;
-	 return true;
  }
 
-bool Operator::SetGeometryCSX(ContinuousStructure* geo)
+void Operator::SetGeometryCSX(ContinuousStructure* geo)
 {
-	if (geo==NULL) return false;
-
 	CSX = geo;
 
 	CSBackgroundMaterial* bg_mat=CSX->GetBackgroundMaterial();
@@ -910,8 +839,7 @@ bool Operator::SetGeometryCSX(ContinuousStructure* geo)
 	SetBackgroundDensity(0);
 
 	CSRectGrid* grid=CSX->GetGrid();
-	if (!SetupCSXGrid(CSRectGrid::Clone(grid)))
-		return false;
+	SetupCSXGrid(CSRectGrid::Clone(grid));
 
 	// a mesh line closer to a primitive's surface than this lies on it, e.g. for the single
 	// precision coordinates of an STL file or coordinates rounded in the XML; an operator of a
@@ -919,7 +847,6 @@ bool Operator::SetGeometryCSX(ContinuousStructure* geo)
 	double tol = 1e-3*GetMinMeshStep();
 	if (tol>0 && (CSX->GetDrawingTolerance()<=0 || tol<CSX->GetDrawingTolerance()))
 		CSX->SetDrawingTolerance(tol);
-	return true;
 }
 
 double Operator::GetMinMeshStep() const
@@ -2255,9 +2182,9 @@ void Operator::CalcStartStopLines(unsigned int &numThreads, std::vector<unsigned
 	}
 }
 
-std::vector<CSPrimitives*> Operator::GetPrimitivesBoundBox(int posX, int posY, int posZ, CSProperties::PropertyType type) const
+// the box reaches to the neighboring mesh lines, or over the whole axis for a negative position
+void Operator::GetNodeBox(int posX, int posY, int posZ, double boundBox[6]) const
 {
-	double boundBox[6];
 	int BBpos[3] = {posX, posY, posZ};
 	for (int n=0;n<3;++n)
 	{
@@ -2278,9 +2205,37 @@ std::vector<CSPrimitives*> Operator::GetPrimitivesBoundBox(int posX, int posY, i
 		if ((BBpos[n]<0) || (BBpos[n]==last))     // the last line or the whole axis
 			boundBox[2*n+1] += this->GetDiscLine(n,last) - this->GetDiscLine(n,last-1);
 	}
+}
 
-	std::vector<CSPrimitives*> vPrim = this->CSX->GetPrimitivesByBoundBox(boundBox, true, type);
-	return vPrim;
+std::vector<CSPrimitives*> Operator::GetPrimitivesBoundBox(int posX, int posY, int posZ, CSProperties::PropertyType type) const
+{
+	double boundBox[6];
+	GetNodeBox(posX, posY, posZ, boundBox);
+	return CSX->GetPrimitivesByBoundBox(boundBox, true, type);
+}
+
+// a search in fewer primitives, which are not sorted again
+std::vector<CSPrimitives*> Operator::GetPrimitivesBoundBox(int posX, int posY, int posZ, const std::vector<CSPrimitives*>& prims) const
+{
+	double boundBox[6];
+	GetNodeBox(posX, posY, posZ, boundBox);
+	return CSX->GetPrimitivesByBoundBox(boundBox, prims);
+}
+
+// the primitives of the node among those of its column, these among those of its x line
+const std::vector<CSPrimitives*>& PrimitiveLookup::Near(const unsigned int pos[3])
+{
+	const int x = pos[0], y = pos[1];
+	if (x!=m_X)
+		m_Line = m_Op->GetPrimitivesBoundBox(x, -1, -1, m_Type);
+	if ((x!=m_X) || (y!=m_Y))
+		m_Column = m_Op->GetPrimitivesBoundBox(x, y, -1, m_Line);
+	m_X = x;
+	m_Y = y;
+	if (m_Column.empty())
+		return m_Column;
+	m_Node = m_Op->GetPrimitivesBoundBox(x, y, pos[2], m_Column);
+	return m_Node;
 }
 
 void Operator::Calc_EC_Range(unsigned int xStart, unsigned int xStop, EC_Table* table)
@@ -2290,17 +2245,14 @@ void Operator::Calc_EC_Range(unsigned int xStart, unsigned int xStop, EC_Table* 
 	double inEC[4];
 	EC_Table::Entry entry;
 	std::memset(&entry, 0, sizeof(entry));
+	PrimitiveLookup lookup(this, CSProperties::MATERIAL);
 	for (pos[0]=xStart; pos[0]<=xStop; ++pos[0])
 	{
 		for (pos[1]=0; pos[1]<numLines[1]; ++pos[1])
 		{
-			std::vector<CSPrimitives*> vPrims = this->GetPrimitivesBoundBox(
-				pos[0], pos[1], -1,
-				CSProperties::MATERIAL
-			);
-
 			for (pos[2]=0; pos[2]<numLines[2]; ++pos[2])
 			{
+				const std::vector<CSPrimitives*>& vPrims = lookup.Near(pos);
 				ipos = GetECIndex(pos);
 				if (table)
 				{
@@ -2517,31 +2469,19 @@ bool Operator::CalcPEC()
 {
 	unsigned int numThreads = GetBuildThreads();
 
-	std::vector<CSProperties*> seamless;
+	std::vector<CSPrimitives*> seamless;
 	for (CSProperties* prop : CSX->GetPropertyByType(CSProperties::METAL))
 	{
+		// not the conducting sheets: they are metal as well, but have extensions of their own
 		CSPropMetal* metal = prop->ToMetal();
-		if (metal==NULL)
-			continue;
-		if (metal->GetType()==CSProperties::METAL)
-		{
-			if (metal->GetSeamless(m_SeamlessMetal))
-				seamless.push_back(metal);
-		}
-		else if (metal->GetSeamless())
-			cerr << "Operator::CalcPEC: Warning: seamless is not supported for the conducting sheet \"" << metal->GetName() << "\", it is meshed by its edges" << endl;
+		if (metal && (metal->GetType()==CSProperties::METAL) && metal->GetSeamless(m_SeamlessMetal))
+			for (CSPrimitives* prim : metal->GetAllPrimitives())
+				seamless.push_back(prim);
 	}
 	std::unique_ptr<SurfaceSnap> snap;
 	if (!seamless.empty())
 	{
-		std::vector<double> lines[3];
-		for (int n=0; n<3; ++n)
-			lines[n].assign(discLines[n], discLines[n]+numLines[n]);
-		unsigned int first, last;
-		bool closed = GetClosedMeshLines(1, first, last);
-		if (closed)
-			lines[1].resize(last+1);
-		snap.reset(new SurfaceSnap(CSX, lines, numThreads, m_MeshType, closed));
+		snap = CreateSurfaceSnap();
 		snap->Run(seamless);
 		if (g_settings.GetVerboseLevel()>0)
 			snap->ShowStat(cout);
@@ -2576,6 +2516,18 @@ bool Operator::CalcPEC()
 	return true;
 }
 
+std::unique_ptr<SurfaceSnap> Operator::CreateSurfaceSnap() const
+{
+	std::vector<double> lines[3];
+	for (int n=0; n<3; ++n)
+		lines[n].assign(discLines[n], discLines[n]+numLines[n]);
+	unsigned int first, last;
+	const bool closed = GetClosedMeshLines(1, first, last);
+	if (closed)
+		lines[1].resize(last+1);
+	return std::unique_ptr<SurfaceSnap>(new SurfaceSnap(CSX, lines, GetBuildThreads(), m_MeshType, closed));
+}
+
 void Operator::SetPEC(int n, const unsigned int pos[3])
 {
 	SetVV(n, pos[0], pos[1], pos[2], 0);
@@ -2586,17 +2538,14 @@ void Operator::CalcPEC_Range(unsigned int startX, unsigned int stopX, unsigned i
 {
 	double coord[3];
 	unsigned int pos[3];
+	PrimitiveLookup lookup(this, CSProperties::MATERIAL | CSProperties::METAL);
 	for (pos[0]=startX; pos[0]<=stopX; ++pos[0])
 	{
 		for (pos[1]=0; pos[1]<numLines[1]; ++pos[1])
 		{
-			std::vector<CSPrimitives*> vPrims = this->GetPrimitivesBoundBox(
-				pos[0], pos[1], -1,
-				(CSProperties::PropertyType)(CSProperties::MATERIAL | CSProperties::METAL)
-			);
-
 			for (pos[2]=0; pos[2]<numLines[2]; ++pos[2])
 			{
+				const std::vector<CSPrimitives*>& vPrims = lookup.Near(pos);
 				for (int n=0; n<3; ++n)
 				{
 					// on or inside seamless metal, or in metal that is meshed by its edges
@@ -2605,8 +2554,8 @@ void Operator::CalcPEC_Range(unsigned int startX, unsigned int stopX, unsigned i
 					{
 						GetYeeCoords(n,pos,coord,false);
 						CSPrimitives* prim = NULL;
-						CSProperties* prop = CSX->GetPropertyByCoordPriority(coord, vPrims, false, &prim);
 						// a snapped primitive is used if it gave something, not by the edges in it
+						CSProperties* prop = CSX->GetPropertyByCoordPriority(coord, vPrims, m_Snap==NULL, &prim);
 						if (prop && !(m_Snap && m_Snap->IsSnapped(prim)))
 						{
 							if (!prim->GetPrimitiveUsed())
@@ -2661,25 +2610,34 @@ void Operator::CalcPEC_Curves()
 	}
 	if (!m_Snap)
 		return;
-	// the thin bodies of seamless metal: unlike a curve only where they win by their priority
-	for (const SurfaceSnap::Segment& seg : m_Snap->GetSegments())
+	ForSegments(*m_Snap, [&](size_t segment, int n, const unsigned int pos[3]) {
+		SetPEC(n, pos);
+		++m_Nr_PEC[n];
+		const int prio = m_Snap->GetPrimitive(m_Snap->GetSegments()[segment])->GetPriority();
+		auto edge = m_SnapLineEdges.insert(std::make_pair(3*GetECIndex(pos)+n, prio)).first;
+		edge->second = std::max(edge->second, prio);
+	});
+}
+
+void Operator::ForSegments(const SurfaceSnap& snap, const std::function<void(size_t segment, int n, const unsigned int pos[3])>& func)
+{
+	for (size_t s=0; s<snap.GetSegments().size(); ++s)
 	{
+		const SurfaceSnap::Segment& seg = snap.GetSegments()[s];
+		double p1[3], p2[3];
 		TransformCoordSystem(seg.p[0], p1, CARTESIAN, m_MeshType);
 		TransformCoordSystem(seg.p[1], p2, CARTESIAN, m_MeshType);
-		path = FindPath(p1,p2);
+		const Grid_Path path = FindPath(p1,p2);
 		for (size_t t=0; t<path.dir.size(); ++t)
 		{
 			unsigned int pos[3] = {path.posPath[0].at(t), path.posPath[1].at(t), path.posPath[2].at(t)};
 			double coord[3];
 			GetYeeCoords(path.dir.at(t), pos, coord, false);
 			TransformCoordSystem(coord, coord, m_MeshType, CARTESIAN);
-			if (!m_Snap->SegmentWins(seg, coord))
+			if (!snap.SegmentWins(seg, coord))
 				continue;
-			setPEC(t);
-			CSPrimitives* prim = m_Snap->GetPrimitive(seg);
-			prim->SetPrimitiveUsed(true);
-			auto edge = m_SnapLineEdges.insert(std::make_pair(3*GetECIndex(pos)+path.dir.at(t), prim->GetPriority())).first;
-			edge->second = std::max(edge->second, prim->GetPriority());
+			snap.GetPrimitive(seg)->SetPrimitiveUsed(true);
+			func(s, path.dir.at(t), pos);
 		}
 	}
 }

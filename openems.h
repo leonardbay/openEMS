@@ -58,6 +58,7 @@ public:
 
 	bool ParseFDTDSetup(std::string file);
 	virtual bool Parse_XML_FDTDSetup(TiXmlElement* openEMSxml);
+	//! Set up the simulation: 0 if it is ready to run, 1 if none was asked for (--no-simulation). Throws the reason if it fails.
 	virtual int SetupFDTD();
 	virtual void RunFDTD();
 	//! Whether the last RunFDTD() stopped early to be resumed (see SetMaxSeconds(), SetStopAt()), its state saved
@@ -97,6 +98,7 @@ public:
 	void SetResumeFile(std::string val) {m_ResumeFile=val;}
 
 	// used by Python binding when running as a shared library
+	// sets every option, one that is not given to its default: call it before e.g. DebugPEC() or SetEnableDumps()
 	void SetLibraryArguments(std::vector<std::string> allOptions);
 
 	void SetNumberOfThreads(int val);
@@ -204,10 +206,12 @@ protected:
 	EngineType m_engine;
 	unsigned int m_engine_numThreads;
 
-	//! Setup an operator matching the requested engine
-	virtual bool SetupOperator();
-	//! Whether the free memory (AvailableMemory()) can hold what the engine needs at least for the mesh: false with an error message
-	bool CheckMemory() const;
+	//! Setup an operator matching the requested engine, throws if there is no usable GPU for the GPU engine
+	virtual void SetupOperator();
+	//! Max. number of timesteps of the operator that is set up: the one of the user, or less by the max. time
+	unsigned int GetMaxTimesteps() const;
+	//! Throws if the free memory (AvailableMemory()) cannot hold what the engine needs at least for the mesh
+	void CheckMemory() const;
 
 	//! Read boundary conditions from xml element and apply to FDTD operator
 	bool SetupBoundaryConditions();
@@ -222,7 +226,7 @@ protected:
 	bool SetupMaterialStorages();
 
 	//! Setup all processings.
-	virtual bool SetupProcessing();
+	virtual void SetupProcessing();
 
 	//! Dump statistics to file
 	virtual bool DumpStatistics(const std::string& filename, double time);

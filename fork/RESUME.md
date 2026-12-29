@@ -33,7 +33,7 @@ processings and their names, the fused/fast-axis layout strings of the CPU and G
 Sections:
 - `engine/numTS`, the fields in the engine's own layout (`engine/volt`, `engine/curr`; SSE: its f4 arrays), each sub-grid level the same under `subgrid<k>/`.
 - The cell model's state: `Engine_CPU::m_State[f][n]`; on the GPU the backend's `cm_field[f].state` (through the current pointers: the fused step swaps buffers).
-- Each engine extension's persistent state (UPML flux, dispersive/Lorentz/Debye ADE, lumped RLC `Il` and its rings, steady-state records and its two scalars), and its GPU twin's device buffers.
+- Each engine extension's persistent state (UPML flux, dispersive/Lorentz/Debye ADE, lumped RLC `Il`, `U`, `X` and its ring, steady-state records and its two scalars), and its GPU twin's device buffers.
 - The device DFT sums of the field dumps (HIP's and SYCL's `field_dfts[id].sums`).
 - Each processing: `m_PS_pos`, the FD sums (`ProcessIntegral::m_FD_Results`, `ProcessFieldsFD::m_FD_Fields`, SAR's), and the end-criteria processing's interval.
 - The run loop: `maxE`, `change`, whether the end criteria is still checked every Nyquist period, the elapsed wall time.

@@ -57,8 +57,8 @@ than 4 poles, UPML with dispersive; cell_model.h:116-118): the state is in the e
   transient; GPU `op.pole` persistent (gpu_ext.cpp:660).
 - Conducting sheet: `Operator_Ext_ConductingSheet` is an `Operator_Ext_LorentzMaterial` (operator_ext_conductingsheet.h:30):
   its state is the Lorentz extension's, or the fused DISP state, or `GPU_Ext_Dispersive`'s.
-- Lumped RLC (engine_ext_lumpedRLC.h:61-65): `v_Il[RLC_count]`, `v_Vdn[3][..]`, `v_Jn[3][..]`, rings by `ts%3`; GPU
-  `m_Op.Il`, `m_Vd[3]`, `m_J[3]` (gpu_ext.cpp:343-347). A pure-R lumped port has `RLC_count = 0` (operator_ext_lumpedRLC.cpp:216-218).
+- Lumped RLC (engine_ext_lumpedRLC.h): `v_Il[RLC_count]`, `v_U[..]` and `v_X[..]` (a series element's capacitor and inductor),
+  `v_Vdn[2][..]`, a ring by `ts%2`; GPU `m_Op.Il`, `m_Op.U`, `m_Op.X`, `m_Vd[2]` (GPU_Ext_LumpedRLC). A pure-R lumped port has `RLC_count = 0` (operator_ext_lumpedRLC.cpp:216-218).
 - Steady state (engine_ext_steadystate.h:57-61): `m_E_records` per probe `double[2*period]` at `ts%(2p)`,
   `m_last_max_diff` (1), `last_total_energy` (0); GPU `op.records` (float) + host `m_Host` (gpu_ext.cpp:510-530).
 

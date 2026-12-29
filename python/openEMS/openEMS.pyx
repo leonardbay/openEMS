@@ -57,8 +57,9 @@ cdef class openEMS:
     :param EndCriteria:    end criteria, e.g. 1e-5, simulations stops if energy has decayed by this value (<1e-4 is recommended, default=1e-6), 0: none, run all timesteps
     :param MaxTime:        max. real time in seconds to simulate
     :param OverSampling:   nyquist oversampling of the time domain dumps and probes (default 4).
-                            Frequency-domain dumps/probes accumulate at the plain Nyquist rate
-                            unless a box sets its own ``over_sampling`` (CSXCAD AddDump/AddProbe).
+                            Frequency-domain dumps/probes at a frequency f are sampled at the rate
+                            f + 2*f_max or more, f_max being the highest excited frequency. A box can
+                            ask for more with its own ``over_sampling`` (CSXCAD AddDump/AddProbe).
     :param CoordSystem:    choose coordinate system (0 Cartesian, 1 Cylindrical)
     :param MultiGrid:      define a cylindrical sub-grid radius
     :param TimeStep:       force to use a given timestep (dangerous!)
@@ -143,9 +144,10 @@ cdef class openEMS:
         """ SetOverSampling(val)
 
         Set the sampling of the time domain dumps and probes as a multiple of
-        the Nyquist rate (default 4). Frequency-domain dumps/probes accumulate
-        at the plain Nyquist rate unless a box sets its own ``over_sampling``
-        via CSXCAD's AddDump/AddProbe.
+        the Nyquist rate (default 4). Frequency-domain dumps/probes at a
+        frequency f are sampled at the rate f + 2*f_max or more, f_max being the
+        highest excited frequency. A box can ask for more with its own
+        ``over_sampling`` via CSXCAD's AddDump/AddProbe.
         """
         self.thisptr.SetOverSampling(val)
 
@@ -346,24 +348,22 @@ cdef class openEMS:
         * 0 or 'PEC' : perfect electric conductor (default)
         * 1 or 'PMC' : perfect magnetic conductor, useful for symmetries
         * 2 or 'MUR' : simple MUR absorbing boundary conditions
-        * 3 or 'PML_8' : PML absorbing boundary conditions
+        * 3 or 'PML_8' : PML absorbing boundary conditions, 8 cells deep; 'PML_<cells>' for another depth
 
-        :param BC: (8,) array or list -- see options above
+        :param BC: (6,) array or list -- xmin, xmax, ymin, ymax, zmin, zmax, see options above
         """
         if not len(BC)==6:
-            raise Exception('Invalid boundary condition size!')
-        for n in range(len(BC)):
-            if type(BC[n])==int:
-                self.thisptr.Set_BC_Type(n, BC[n])
-                continue
-            if BC[n] in ['PEC', 'PMC', 'MUR']:
-                self.thisptr.Set_BC_Type(n, ['PEC', 'PMC', 'MUR'].index(BC[n]))
-                continue
-            if BC[n].startswith('PML_'):
-                size = int(BC[n].strip('PML_'))
-                self.thisptr.Set_BC_PML(n, size)
-                continue
-            raise Exception('Unknown boundary condition')
+            raise ValueError('SetBoundaryCond: needs 6 entries (xmin, xmax, ymin, ymax, zmin, zmax), got {}'.format(len(BC)))
+        for n, bc in enumerate(BC):
+            if isinstance(bc, (int, np.integer)) and 0<=bc<=3:
+                self.thisptr.Set_BC_Type(n, bc)
+            elif bc in ('PEC', 'PMC', 'MUR'):
+                self.thisptr.Set_BC_Type(n, ('PEC', 'PMC', 'MUR').index(bc))
+            elif isinstance(bc, str) and bc.startswith('PML_') and bc[4:].isdigit():
+                self.thisptr.Set_BC_PML(n, int(bc[4:]))
+            else:
+                raise ValueError("SetBoundaryCond: {} is {!r}, needs 'PEC', 'PMC', 'MUR', 'PML_8' (or another number of "
+                                 "cells) or 0..3".format(('xmin', 'xmax', 'ymin', 'ymax', 'zmin', 'zmax')[n], bc))
 
     def AddLumpedPort(self, port_nr, R, start, stop, p_dir, excite=0, **kw):
         """ AddLumpedPort(port_nr, R, start, stop, p_dir, excite=0, **kw)
@@ -693,6 +693,8 @@ cdef class openEMS:
         :param cleanup: bool -- delete known openEMS output files from sim_path before running (only whitelisted file patterns are removed)
         :param setup_only: bool -- only perform FDTD setup, do not run simulation
 
+        Raises a RuntimeError with the reason if the setup fails, e.g. without an excitation.
+
         One can also pass almost all command-line options supported by the main
         openEMS executable via keyword parameters (replace dashes with
         underscores). Supported options may vary from versions to versions,
@@ -758,11 +760,9 @@ cdef class openEMS:
         _openEMS.WelcomeScreen()
         cdef int EC
         with nogil:
-            EC = self.thisptr.SetupFDTD()
-        if EC!=0:
-            print('Run: Setup failed, error code: {}'.format(EC))
-        if setup_only or EC!=0:
-            return EC
+            EC = self.thisptr.SetupFDTD()   # raises if the setup fails
+        if setup_only or EC!=0:             # 1: the option no_simulation
+            return 0
         with nogil:
             self.thisptr.RunFDTD()
 

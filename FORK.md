@@ -145,9 +145,8 @@ Every claim above is tested. The plan, with each test's pass criterion and its s
 
 ## Status
 
-This release: **fork-v0.37.0-127-gdcb4af7**, upstream's master at `dcb4af7` (v0.37.0-127-gdcb4af7) with this change,
-complete and tested. Build it with CSXCAD `ce729a6` (2026-12-26) or later, which it is tested with; anything before
-2026-12-23 lacks functions it needs. The first lines openEMS prints name the release it was built from
+This release: **fork-v0.37.0-161-gee3722d**, upstream's master at `ee3722d` (v0.37.0-161-gee3722d) with this change,
+complete and tested. Build it with CSXCAD `4ccdcbf` or later, which it is tested with. The first lines openEMS prints name the release it was built from
 (`openEMS 64bit -- version fork-…`). The design and the state a run keeps: [fork/RESUME.md](fork/RESUME.md),
 [fork/state-inventory.md](fork/state-inventory.md). The test tools: [fork/tools](fork/tools). The change in short:
 [CHANGELOG.md](CHANGELOG.md) under `Unreleased`.
@@ -171,6 +170,9 @@ of the fork is not a Python version number.
   needs a newer CSXCAD); lumped elements replace the material of their edges; fixes for closed cylindrical meshes, Mur
   boundaries, absorbing sheets and weak Debye poles; a run whose fields overflow ends with an error. In this fork, a
   slice whose fields overflowed saves no state and ends with that error.
+- `fork-v0.37.0-161-gee3722d` (2026-12-29): upstream's 34 commits since: the loss of solid and of rough conductors; a series
+  R-L-C element in small mesh cells keeps its impedance; frequency-domain dumps and probes without aliasing; a faster
+  setup; many fixes. In this fork, the saved state follows the new lumped elements.
 
 ## Licence
 

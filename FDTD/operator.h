@@ -31,6 +31,7 @@
 
 #include <algorithm>
 #include <functional>
+#include <memory>
 #include <stdexcept>
 #include <unordered_map>
 #include <unordered_set>
@@ -49,6 +50,7 @@ class Operator : public Operator_Base
 	friend class Engine_Interface_FDTD;
 	friend class Operator_Ext_LorentzMaterial;
 	friend class Operator_Ext_ConductingSheet;
+	friend class Operator_Ext_SurfaceImpedance;
 	friend class Operator_Ext_PML_SF_Plane;
 	friend class Operator_Ext_Excitation;
 	friend class Operator_Ext_UPML;
@@ -75,7 +77,7 @@ public:
 	virtual Engine* CreateEngine();
 	virtual Engine* GetEngine() const {return m_Engine;}
 
-	virtual bool SetGeometryCSX(ContinuousStructure* geo);
+	virtual void SetGeometryCSX(ContinuousStructure* geo);
 
 	virtual int CalcECOperator( DebugFlags debugFlags = None );
 	//! The debug dumps CalcECOperator() was asked for: an engine may dump its view of the operator too
@@ -228,6 +230,8 @@ public:
 	virtual double CalcNumericPhaseVelocity(unsigned int start[3], unsigned int stop[3], double propDir[3], float freq) const;
 
 	virtual std::vector<CSPrimitives*> GetPrimitivesBoundBox(int posX, int posY, int posZ, CSProperties::PropertyType type=CSProperties::ANY) const;
+	//! The same among \a prims, in their order
+	std::vector<CSPrimitives*> GetPrimitivesBoundBox(int posX, int posY, int posZ, const std::vector<CSPrimitives*>& prims) const;
 
 	//! Number of threads that build the operator, 0 (the default) for AvailableThreads(). More than AvailableThreads() are limited to it.
 	void SetNumThreads(unsigned int numThreads) {m_numThreads = numThreads;}
@@ -261,6 +265,8 @@ public:
 	bool IsLumpedEdge(int n, const unsigned int pos[3]) const {return m_LumpedEdges.count(3*GetECIndex(pos) + n)>0;}
 	//! Whether seamless metal took the edge \a n at the node \a pos from a soft E-field source next to it: no source there
 	bool IsSourceTaken(int n, const unsigned int pos[3]) const {return (m_SourceTaken.count(3*GetECIndex(pos) + n)>0) && !IsLumpedEdge(n,pos);}
+	//! The E-field sources by edge (3*GetECIndex()+n) with their priority, once the excitation extension is built
+	const std::unordered_map<size_t,int>& GetSourceEdges() const {return m_SourceEdges;}
 
 protected:
 	//! Give the edge \a n at the node \a pos to a lumped element with the capacitance \a C and the conductance \a G
@@ -304,7 +310,7 @@ protected:
 	virtual void InitOperator();
 	virtual void InitDataStorage();
 
-	virtual bool SetupCSXGrid(CSRectGrid* grid);
+	virtual void SetupCSXGrid(CSRectGrid* grid);
 
 	virtual Grid_Path FindPath(double start[], double stop[]);
 
@@ -327,8 +333,14 @@ protected:
 	  */
 	void CalcPEC_Sources();
 	std::unordered_set<size_t> m_SourceTaken;           //!< these edges (3*GetECIndex()+n)
+	std::unordered_map<size_t,int> m_SourceEdges;
 	std::unordered_map<size_t,int> m_SnapLineEdges;     //!< while CalcPEC() runs: the edges of thin seamless metal and its priority
 	bool m_SeamlessMetal = false;
+	//! for the mesh of this operator
+	std::unique_ptr<SurfaceSnap> CreateSurfaceSnap() const;
+	//! call func(segment, n, pos) for the edges of the thin bodies in \a snap, by the number of the segment
+	//! (SurfaceSnap::GetSegments()): unlike a curve only where they win by their priority
+	void ForSegments(const SurfaceSnap& snap, const std::function<void(size_t segment, int n, const unsigned int pos[3])>& func);
 	//! while CalcPEC() runs: the seamless metal, see SurfaceSnap
 	SurfaceSnap* m_Snap = NULL;
 
@@ -464,6 +476,24 @@ protected:
 	void FreeCoeffs();
 	//! Keep the coefficients of the node \a pos as they are, before an extension changes its circuit values without Calc_ECOperatorPos()
 	void FreezeCoeffs(const unsigned int pos[3]) {if (m_ECCoeffs) m_ECCoeffs->Freeze(pos[0], pos[1], pos[2]);}
+
+	//! The box around a node in which GetPrimitivesBoundBox() looks
+	void GetNodeBox(int posX, int posY, int posZ, double boundBox[6]) const;
+};
+
+//! The primitives near each node, for loops over the mesh with x outermost: sorted once per x line only. One object per thread
+class PrimitiveLookup
+{
+public:
+	//! \a type: one or more of CSProperties::PropertyType
+	PrimitiveLookup(const Operator* op, int type) : m_Op(op), m_Type((CSProperties::PropertyType)type) {}
+	//! What Operator::GetPrimitivesBoundBox() finds at the node \a pos, in the same order; valid until the next call
+	const std::vector<CSPrimitives*>& Near(const unsigned int pos[3]);
+private:
+	const Operator* m_Op;
+	CSProperties::PropertyType m_Type;
+	int m_X=-1, m_Y=-1;   // where m_Line and m_Column were found
+	std::vector<CSPrimitives*> m_Line, m_Column, m_Node;
 };
 
 inline Operator::DebugFlags operator|( Operator::DebugFlags a, Operator::DebugFlags b ) { return static_cast<Operator::DebugFlags>(static_cast<int>(a) | static_cast<int>(b)); }

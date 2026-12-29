@@ -64,8 +64,8 @@ public:
 	SurfaceSnap(ContinuousStructure* csx, const std::vector<double> lines[3], unsigned int numThreads,
 				CoordinateSystem mesh=CARTESIAN, bool closedAlpha=false);
 
-	//! Snap the primitives of \a props
-	void Run(const std::vector<CSProperties*>& props);
+	//! Snap the conductors \a prims. \a surfaces: also find where they are open, for GetSurfaces()
+	void Run(const std::vector<CSPrimitives*>& prims, bool surfaces=false);
 
 	//! the primitive is meshed here, as faces or a curve; any other by its edges
 	bool IsSnapped(CSPrimitives* prim) const {return m_Snapped.count(prim)>0;}
@@ -74,6 +74,24 @@ public:
 
 	//! the E edge along \a n from the node \a pos belongs to a metal face
 	bool IsConductorEdge(int n, const unsigned int pos[3]) const;
+
+	//! A piece of the open surface of a conductor
+	struct Surface
+	{
+		CSPrimitives* prim;
+		double thickness;   //!< of the metal behind it; 0 for a sheet
+		bool thin;          //!< the metal does not fill a cell: its other side is open too, on the same mesh face
+		double width;       //!< of the piece, across the edge
+		double steps;       //!< the area of the mesh faces over that of the real surface: more than 1 where it is tilted
+	};
+	//! The surfaces that an E edge carries the current of; none for an edge inside of the metal (IsConductorEdge())
+	/*!
+	  A mesh face is open towards a cell if the centre of the cell is in no metal. The outermost conductor there makes
+	  the surface. Half of the face belongs to the edge.
+	  */
+	std::vector<Surface> GetSurfaces(int n, const unsigned int pos[3]) const;
+	//! the mesh face normal to \a axis at the node \a pos is metal with metal on both sides
+	bool IsInside(int axis, const unsigned int pos[3]) const;
 
 	//! An E edge along n from the node pos
 	struct Edge
@@ -95,6 +113,8 @@ public:
 	};
 	const std::vector<Segment>& GetSegments() const {return m_Segments;}
 	CSPrimitives* GetPrimitive(const Segment& seg) const {return m_Prims[seg.prim].prim;}
+	//! the surface around a segment, for the edges along its centre line
+	Surface GetSurface(const Segment& seg) const;
 	//! Where the segment is closest to \a pos: no other solid wins over all of its cross-section
 	bool SegmentWins(const Segment& seg, const double pos[3]) const;
 
@@ -106,30 +126,68 @@ protected:
 		bool solid;         //!< else a sheet
 		bool snapped;       //!< a conductor to snap, else it only matters where it wins over one
 		bool curve;         //!< meshed as its centre line
+		bool metal;         //!< any conductor, snapped or not
+		bool layer;         //!< a conducting sheet that is not snapped: only the surface where it lies on a snapped conductor
 	};
 	struct Crossing;
 	struct Winding;
-	//! the face number \a face (FaceIndex()) normal to \a axis is metal of \a prim; called from several threads
-	typedef std::function<void(int axis, size_t face, unsigned int prim)> FaceFunc;
+	//! The tilt of a surface where a line crosses it
+	struct Tilt
+	{
+		float cosine;       //!< between its normal and the line
+		float steps;        //!< the area of its mesh faces over its own: the sum of the cosines with all three axes
+	};
+	//! \a N: the normal, \a round: of a surface round the z axis, \a alpha: of the crossing (cylindrical)
+	Tilt GetTilt(int axis, const double N[3], bool round, double alpha) const;
+	//! the triangle has an edge around the z axis, it stands for a piece of a round surface (cylindrical)
+	bool IsRound(const double P[3][3]) const;
+	//! A line through cell centres is in a conductor \a from here \a to there; without a length it is a sheet
+	struct Piece
+	{
+		double from, to;
+		unsigned int prim;
+		Tilt tilt[2];       //!< of its surface at both ends
+	};
+	//! the pieces of metal on the line along \a axis through the cell \a i, in order; called from several threads
+	typedef std::function<void(int axis, const size_t i[3], const std::vector<Piece>& pieces)> LineFunc;
 
-	void CollectPrimitives(const std::vector<CSProperties*>& props);
+	void CollectPrimitives(const std::vector<CSPrimitives*>& prims);
 	//! append the triangles that a line through the cell centres may cross
 	void AddCrossable(unsigned int prim, const std::vector<double>& V, const std::vector<unsigned int>& T);
 	//! (cylindrical) move the centres off coaxial surfaces; \a tol: the tolerance of the triangles
 	void ShiftCentres(double tol);
 
-	//! go along all lines through the cell centres and call \a set for the faces with metal
-	void Scan(const FaceFunc& set) const;
+	//! go along all lines through the cell centres and call \a func for those with metal
+	void Scan(const LineFunc& func) const;
 	//! the crossings of the triangles with the lines along \a axis in some of the planes these are in
 	void FindCrossings(int axis, size_t plane0, size_t plane1, std::vector<Crossing>& cross) const;
 	//! one line with its crossings in order; \a wind: what is around the first centre of a circle, \a around: to be set to
 	//! that for the circles through the centres of this line
-	void ScanLine(int axis, const size_t i[3], const Crossing* c, const Crossing* end, Winding wind, Winding* around, const FaceFunc& set) const;
+	void ScanLine(int axis, const Crossing* c, const Crossing* end, Winding wind, Winding* around, std::vector<Piece>& pieces) const;
+	//! the mesh faces that a piece on a line along \a axis makes metal, [first,second) by their number on the line
+	std::pair<size_t,size_t> GetFaces(int axis, const Piece& piece) const;
+	//! call func(face, prim) for the metal faces on a line, with the number of the face (FaceIndex())
+	template <typename Func> void ForFaces(int axis, const size_t i[3], const std::vector<Piece>& pieces, Func func) const;
 	//! where the circles of a cylindrical mesh begin; they go once round from there
 	double AlphaBegin() const;
 
+	//! A metal face that is open on one side or both: the primitive there (or NO_PRIM), the thickness of the metal along
+	//! the line and the tilt of the surface
+	struct OpenFace
+	{
+		size_t face;
+		unsigned int prim[2];
+		Tilt tilt[2];
+		double thickness;
+	};
+	//! append the open faces on a line along \a axis through the cell \a i
+	void AddOpenFaces(int axis, const size_t i[3], const std::vector<Piece>& pieces, std::vector<OpenFace>& open) const;
+	const OpenFace* FindOpenFace(int axis, size_t face) const;
+	bool IsMetalFace(int axis, size_t face) const {return ((m_Faces[axis][face>>6].load(std::memory_order_relaxed)>>(face&63)) & 1)>0;}
+
 	size_t FaceIndex(int axis, const size_t i[3]) const;
-	//! call func(axis, face) for the faces around an E edge until it returns true; whether it did
+	//! call func(axis, face, along, cell) for the faces around an E edge until it returns true; whether it did. The face
+	//! is normal to axis, across the edge it reaches over the cell number \a cell along the axis \a along
 	template <typename Func> bool AnyFace(int n, const unsigned int pos[3], Func func) const;
 
 	// thin boxes, cylinders and wires
@@ -156,6 +214,8 @@ protected:
 	size_t m_NumTriangles = 0;
 
 	std::vector<std::atomic<uint64_t> > m_Faces[3];     //!< the metal faces normal to each axis, one bit each
+	bool m_WantSurfaces = false;
+	std::vector<OpenFace> m_Open[3];       //!< the open ones of them, by their number
 };
 
 #endif // SURFACE_SNAP_H

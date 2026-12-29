@@ -21,6 +21,7 @@
   - Local SAR = σ|E|²/(2ρ) verified against analytic formula
   - Two frequencies → both produce output
   - numThreads=1 vs numThreads=4 give bit-identical arrays (race-fix validation)
+  - Cell volumes of a SAR dump on a cylindrical mesh
 """
 
 import os
@@ -29,6 +30,8 @@ import unittest
 import numpy as np
 import h5py
 
+from CSXCAD import ContinuousStructure
+from openEMS import openEMS
 from openEMS.sar_calculation import SAR_Calculation
 from openEMS.sar_utils import readSAR
 
@@ -177,6 +180,37 @@ class Test_ThreadConsistency(unittest.TestCase):
             with self.subTest(numThreads=n):
                 sar, _, data = self._run(out, num_threads=n)
                 self.assertAlmostEqual(float(data['maxSAR']), float(sar.max()), places=5)
+
+
+class Test_CylindricalCellVolume(unittest.TestCase):
+    """The cells of a cylindrical mesh have their exact volume, also the wedges at the axis (r=0)."""
+
+    def test_volume(self):
+        r = np.arange(6.0)
+        a = 2*np.pi*np.array([0, 0.1, 0.3, 0.4, 0.7, 0.85, 1])
+        z = np.array([0, 1, 3, 4.5])
+        fdtd = openEMS(CoordSystem=1, NrTS=10, EndCriteria=0)
+        fdtd.SetGaussExcite(5e9, 4e9)
+        fdtd.SetBoundaryCond(['PEC'] * 6)
+        csx = ContinuousStructure(CoordSystem=1)
+        fdtd.SetCSX(csx)
+        mesh = csx.GetGrid()
+        mesh.SetDeltaUnit(1e-3)
+        for n, lines in enumerate((r, a, z)):
+            mesh.SetLines(n, lines)
+        csx.AddExcitation('src', exc_type=0, exc_val=[0, 0, 1]).AddBox([2, a[2], 1], [2, a[2], 3])
+        dump = csx.AddDump('SAR', dump_type=29, dump_mode=2, file_type=1, frequency=[5e9])
+        dump.AddBox([0, a[0], 0], [5, a[-1], 4.5])
+        cwd = os.getcwd()   # Run() changes into the simulation path
+        with tempfile.TemporaryDirectory() as path:
+            try:
+                fdtd.Run(path, verbose=0)
+            finally:
+                os.chdir(cwd)
+            with h5py.File(os.path.join(path, 'SAR.h5'), 'r') as h5:
+                volume = h5['CellData/Volume'][:5, :6, :3]   # without the lines after the last cells
+        exact = 1e-9*np.einsum('i,j,k->ijk', np.diff(r**2)/2, np.diff(a), np.diff(z))
+        np.testing.assert_allclose(volume, exact, rtol=1e-5)
 
 
 if __name__ == '__main__':

@@ -29,7 +29,8 @@ end of each section; dates are UTC.
   with upstream's nine commits up to `6890c3a`, with the SYCL backend's state added; build 16 is build 15 merged with
   upstream's two commits up to `37022fc`: the code of fork-v0.37.0-102-g37022fc. Build 17 is build 16 merged with
   upstream's 25 commits up to `dcb4af7`, and a slice whose fields overflowed saves no state: the code of
-  fork-v0.37.0-127-gdcb4af7.
+  fork-v0.37.0-127-gdcb4af7. Build 18 is build 17 merged with upstream's 34 commits up to `ee3722d`: the code of
+  fork-v0.37.0-161-gee3722d.
 
 ## Engines and where they ran
 
@@ -637,6 +638,31 @@ sheets and waveguide ports.
 | B1 on the 13 samples upstream's changes touch (Debye_Water, Debye_Substrate, Dispersive_Materials, Lumped_In_Material, LumpedRLC, Cylindrical_Axis, Cylindrical_Cavity, Cylindrical_Wire, CircWaveguide, Seamless_Metal, MSL_With_Local_Absorbers, Rect_Waveguide_W_Local_Absorbers, Rect_WG_W_WG_Ports) | 68 simulations on each of the five engines, all equal bit for bit |
 | C1 on the two changed extensions (Debye_Water, LumpedRLC), `sse` and `gpu` | 20 runs, 320 parts of the state zeroed in turn: 217 change the results, the other 103 are all among the parts explained under C1 above |
 | B1's small board on SYCL (`gpu`, the OpenCL CPU device) | equal bit for bit |
+
+### The fifth release: build 18 (fork-v0.37.0-161-gee3722d, M1 and a GPU scheduler, 12-29)
+
+Build 17 merged with upstream's 34 commits up to `ee3722d`. One conflict, in FDTD/gpu_ext.cpp: a series lumped element
+keeps the voltage of its capacitor (`U`) and the current of its inductor (`X`) now, instead of its currents `J`, and its
+ring of voltages has two timesteps instead of three. The saved state is `Il`, `U`, `X` and that ring, on the CPU and on
+the GPU.
+
+The state review: the loss of solid and rough conductors (`Operator_Ext_SurfaceImpedance`) is a Lorentz material to the
+engines, whose state is saved already; the sampling of the frequency-domain boxes, the sources, the faster setup and the
+other fixes act on the setup, which every slice does again. HDF5 files have a random `data_id` now, new with every write:
+that attribute differs between any two runs, the data do not.
+
+A limited test, of what changed: one representative simulation, the small board with a series R-L-C element and a solid
+copper body added (fork/tools/resume_test.py: 4000 timesteps, stopped at 1500 and 3000).
+
+| Test | Result |
+|---|---|
+| A1: `ctest` | 7 of 7 pass |
+| A1: the Python unit tests | 353 run, OK (1 skipped): upstream's new tests of the lumped elements against their circuits included |
+| the board on `sse`: unbroken against slices | equal bit for bit |
+| the board on `gpu`: unbroken (RTX PRO 6000) against slices (RTX 5090), each a job of the scheduler | equal bit for bit |
+| the board's port voltage and current, `gpu` against `sse` | within 8e-7 of the peak |
+| negative controls on `sse`: `U`, `X` or the copper body's state zeroed at the first stop | each changes the results; with nothing zeroed they are equal |
+| not run on this build | the `basic`, `cpu` and `gpu-reference` engines, the SYCL backend, `run_testsuite.py` |
 
 ## Incidents
 

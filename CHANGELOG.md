@@ -53,6 +53,8 @@ to what a user notices, in a few lines; the details belong in the commit.
   `DUMP_FD` in the simulation folder (removed once they are written), or call
   `RequestFDDump()` in Python from another thread. They are written again at
   the end.
+- HDF5 files have a `data_id`, a random ID (UUID) that changes with every write:
+  a script can tell whether the fields it used have changed since.
 - Metal can be meshed without gaps, all of it with
   `openEMS(SeamlessMetal=True)` (Matlab `InitFDTD('SeamlessMetal',1)`) or one
   property with `AddMetal('horn', seamless=True)` (Matlab
@@ -61,10 +63,19 @@ to what a user notices, in a few lines; the details belong in the commit.
   and metal thinner than a cell (a trace between two mesh planes, a tilted
   sheet) a surface without gaps on the nearest mesh planes. A soft source next
   to such metal can lose edges to it, unless the source has the higher
-  priority. Not for conducting sheets; needs the CSXCAD of this release.
+  priority. Needs the CSXCAD of this release.
+- `ConductingSheet` models the loss of solid conductors too, and with
+  `Roughness` (Python `roughness`, the rms height in m, below 0.1 mm) that of
+  a rough surface, also on a flat trace. The `Thickness` counts for a conductor
+  that does not fill a cell, so a trace can be flat or drawn up to half a cell
+  thick; draw a rough body up to the top of its roughness, four times the rms
+  height above the mean surface.
 
 ### Changed
 
+- `ConductingSheet` bodies, and tilted or curved sheets, were metal without
+  loss. They have the loss of their surface now and are meshed like seamless
+  metal: the results of such models change.
 - The Python bindings need Python 3.6 or newer (was 3.4).
 - The Python module refuses to import next to a self-contained CSXCAD (the
   wheel from PyPI) and says how to install CSXCAD instead: openEMS is built
@@ -89,8 +100,8 @@ to what a user notices, in a few lines; the details belong in the commit.
 - The CPU engines use all threads (`--numThreads`); `sse`, `sse-compressed`
   and `multithreaded` are one engine now. Small models run up to twice as
   fast, cylindrical multi-grid meshes 12-25 % faster.
-- The setup is 5-10x faster on large models, most of it runs on all threads
-  now, and openEMS prints how long it took.
+- The setup is 5-10x faster on large models and on those with many primitives,
+  most of it runs on all threads now, and openEMS prints how long it took.
 - The setup needs less memory: per million cells the peak drops from 93 to
   51 MiB with `sse-compressed`, from 92 to 69 MiB with `basic`.
 - D-, B- and J-field dumps hold their material in 4 bytes per cell during
@@ -100,9 +111,27 @@ to what a user notices, in a few lines; the details belong in the commit.
 - The progress line shows timesteps per second (`TS/s`) instead of seconds
   per timestep.
 - The NF2FF far-field calculation is much faster.
+- Python: `Run()` raises a `RuntimeError` with the reason if the setup fails,
+  e.g. without an excitation or with too few mesh lines. Before, it printed
+  the reason and returned a number, and the script went on.
+- C++: `openEMS::SetupFDTD()` throws a `std::runtime_error` with the reason if
+  the setup fails, instead of returning a number.
+- Python: `SetBoundaryCond()` rejects numbers that are not a boundary
+  condition, and its error names the entry and the valid values.
+- Python: `AddEdges2Grid()` warns about primitives it adds no mesh lines for,
+  i.e. everything but boxes and points, and those with a transform.
+- Python: `Run()` rejects abbreviated option names, e.g. `verbos=1`.
 
 ### Fixed
 
+- Conducting sheets inside the sub-grid of a cylindrical multi-grid could be
+  without loss, by chance.
+- A conducting sheet across the first alpha line of a closed cylindrical mesh
+  had no loss there.
+- A conducting sheet on the axis of a closed cylindrical mesh, e.g. a thin wire,
+  had no effect there. It is metal now, without loss.
+- A conducting sheet with other metal on it had too much resistance in the
+  cells beside that metal.
 - Lumped elements inside a lossy or dispersive material or on a conducting
   sheet replace the material of their mesh edges, as they do on metal. Before,
   the fields could grow without bound, or the sheet shorted the element (#266).
@@ -116,12 +145,17 @@ to what a user notices, in a few lines; the details belong in the commit.
 - Python: numpy lost denormal values after `Run()`.
 - Python: `Write2XML()` left out the `TimeStepFactor`, so a run from the
   written file used the full timestep.
+- Python: `Write2XML()` wrote the frequencies, the timestep and other settings
+  with only 6 digits, so a run from the written file differed slightly from
+  `Run()`. A Mur phase velocity above 2^31 m/s was lost.
 - An end criteria of 0 (none, run all timesteps) read from an XML file, e.g.
   from Matlab/Octave, became the default -60 dB.
 - Python: an option passed as `False` to `Run()`, e.g. `debug_PEC=False`,
   silently disabled all options after it.
 - A node-interpolated B-field dump of a closed cylindrical mesh was zero on
   its first alpha line.
+- A cylindrical mesh with uneven alpha steps gave wrong fields next to each
+  change of the step, and resonance frequencies off by up to about 1 %.
 - An aborted simulation reports the abort, not the max. number of timesteps.
 - The magnetic field beside the line where two Mur boundaries meet increased
   forever, and with it the energy: the end criteria could stay out of reach.
@@ -130,13 +164,24 @@ to what a user notices, in a few lines; the details belong in the commit.
 - An error during the setup or the run, e.g. out of memory or an unknown
   `--engine`, no longer terminates the process: openEMS ends with an error
   message, Python raises a `RuntimeError`.
+- Frequency-domain dumps, probes, SAR and far-field boxes could have a wrong
+  amplitude and phase, from somewhat below the highest excited frequency on: at
+  the frequency of a sine between 0 and 2 times the field, depending on the
+  place. They are sampled more often now, so the results of other
+  frequency-domain boxes can change slightly, too.
+- `--no-simulation` made `RunOpenEMS()` end in an error, although the setup had
+  worked: openEMS now exits with 0.
 - Simulations with more than about 1.4 billion mesh nodes corrupted memory,
   and several counts and dumps were wrong above 2 to 4 billion nodes.
 - A SAR dump needs 24 bytes per dumped cell and frequency less memory.
+- The cell volumes of a SAR dump on a cylindrical mesh were too small, those at
+  r=0 by a factor of 4, and with them its total mass and power.
 - `Write2XML()` crashed when no excitation or no structure was set.
 - A delayed excitation injected its first sample before the delay.
 - Lumped RLC elements (series, or parallel with an L and no C) could turn the
   fields into NaN at random with any excitation but the Gaussian pulse (#255).
+- A series lumped RLC element in small mesh cells, e.g. a decoupling capacitor on
+  a finely meshed board, had a wrong impedance or made the fields grow.
 - A sine excitation could miss its frequency slightly and never reach the
   steady state.
 - Python: a second `Run()` in the same script printed the timestep and other
@@ -156,6 +201,10 @@ to what a user notices, in a few lines; the details belong in the commit.
   line or on the axis r=0 had no effect, and one through the axis or across the
   first alpha line could be torn; with a multi-grid also one across the split
   radius. The same for a source along a curve.
+- On a Cartesian mesh a metal curve (a thin wire) or a source along a curve could
+  have a gap, mostly where the cells differ in size, e.g. on a graded mesh. Such
+  a source could also excite the same edge twice, at its end or at a corner.
+- A source along a curve was also excited if it was disabled.
 - The far field (NF2FF) of a box around the whole axis of a closed cylindrical
   mesh missed one alpha cell: with 32 alpha lines the radiated power was up to
   5 % and the directivity 0.15 dB too low. Fields recorded by an older version
@@ -172,12 +221,25 @@ to what a user notices, in a few lines; the details belong in the commit.
 - A dispersive material (Drude, Lorentz, Debye) across the first alpha line of
   a closed cylindrical mesh was missing there: the fields were wrong, and with
   a Drude or Lorentz material they could grow without bound.
-- A conducting sheet with a zero conductivity or thickness, or with a 3D
-  primitive, reports its fallback to PEC once, not once for every mesh edge.
-- A conducting sheet on a revolved polygon falls back to PEC, like other
-  curved sheets, instead of being modelled as a flat sheet. On a flat open
-  polyhedron in a mesh plane, e.g. from an STL file, it gets the sheet model
-  instead of PEC.
+- A conducting sheet with a zero conductivity or thickness reports its fallback
+  to PEC once, not once for every mesh edge.
+- A conducting sheet on a flat open polyhedron in a mesh plane, e.g. from an
+  STL file, gets the sheet model instead of PEC.
+- A cylindrical simulation with a multi-grid changed the mesh of the script:
+  on a closed mesh a second `Run()` failed, and after a failed setup the next
+  one simulated only the inner part.
+- `MaxTime` lowered the number of timesteps for good: after a refinement of the
+  mesh, the next `Run()` of the same object simulated a shorter time.
+- An option of `Run()` stayed on for later runs in the same Python script: after
+  `Run(..., no_simulation=True)` the same object never simulated anything, and
+  `legacyHDF5Dumps=True` even applied to all other simulations.
+- Python: `CalcNF2FF()` returned the stored far field also after another
+  simulation in the same folder or for another phase center. It is now
+  calculated again unless it is the requested one and the recorded fields are
+  unchanged. Without recorded fields it raises an error, before the directivity
+  was 0. A recording box with a single face works.
+- Python: `CalcPort()` of a waveguide port takes a list of frequencies, like
+  the other ports.
 
 ### Build
 

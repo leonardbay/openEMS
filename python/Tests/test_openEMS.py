@@ -28,9 +28,9 @@ import h5py
 import numpy as np
 
 from CSXCAD import ContinuousStructure
-from CSXCAD.CSProperties import ABCtype
+from CSXCAD.CSProperties import ABCtype, CSPropDebyeMaterial, CSPropLorentzMaterial
 from openEMS.openEMS import openEMS
-from openEMS.physical_constants import C0
+from openEMS.physical_constants import C0, EPS0
 
 
 def _make_csx_with_grid():
@@ -140,7 +140,7 @@ class Test_BoundaryConditions(unittest.TestCase):
         self.fdtd.SetBoundaryCond([0, 0, 0, 0, 0, 0])
 
     def test_int_mixed(self):
-        self.fdtd.SetBoundaryCond([0, 1, 2, 3, 0, 1])
+        self.fdtd.SetBoundaryCond([0, 1, 2, 3, np.int64(0), np.int32(1)])
 
     def test_string_pec(self):
         self.fdtd.SetBoundaryCond(['PEC', 'PEC', 'PEC', 'PEC', 'PEC', 'PEC'])
@@ -168,9 +168,10 @@ class Test_BoundaryConditions(unittest.TestCase):
         with self.assertRaises(Exception):
             self.fdtd.SetBoundaryCond([0, 0, 0, 0, 0, 0, 0])
 
-    def test_unknown_string_raises(self):
-        with self.assertRaises(Exception):
-            self.fdtd.SetBoundaryCond(['PEC', 'PEC', 'PEC', 'PEC', 'PEC', 'UNKNOWN'])
+    def test_invalid_raises(self):
+        for bc in ('UNKNOWN', 'PML', 'PML_x', 'PML_-8', 'mur', -1, 4, 2.0, None):
+            with self.subTest(bc=bc), self.assertRaisesRegex(ValueError, "ymin.*'PML_8'"):
+                self.fdtd.SetBoundaryCond(['PEC', 'PEC', bc, 'PEC', 'PEC', 'PEC'])
 
 
 class Test_LibraryArguments(unittest.TestCase):
@@ -179,6 +180,15 @@ class Test_LibraryArguments(unittest.TestCase):
         # follows it, here an invalid option, still has to be looked at
         with self.assertRaisesRegex(RuntimeError, 'not-an-option'):
             openEMS()._SetLibraryArguments({'debug_PEC': False, 'not_an_option': True})
+
+    def test_no_abbreviated_option(self):
+        # the documented names are complete, and a part of one is a typo, not the option
+        names = re.findall(r'^ *\* (\w+) \(', openEMS.Run.__doc__, re.M)
+        self.assertIn('verbose', names)
+        for name in names:
+            openEMS()._SetLibraryArguments({name: {'engine': 'fastest', 'verbose': 0, 'checkpoint': 'state.oems', 'resume': 'state.oems'}.get(name, 1)})
+        with self.assertRaisesRegex(RuntimeError, 'verbos'):
+            openEMS()._SetLibraryArguments({'verbos': 1})
 
     def test_unknown_engine(self):
         # a typo must not silently run the default engine
@@ -302,7 +312,8 @@ class Test_CreateNF2FFBox(unittest.TestCase):
 
 
 class Test_LumpedRLC(unittest.TestCase):
-    """A lumped element with an L has no PML version: one that touches the PML is skipped."""
+    """Series elements and parallel ones with an L.
+    They have no PML version: one that touches the PML is skipped."""
 
     def _is_skipped(self, fdtd):
         """ Set openEMS up without a run: does it say that it skips the element 'rlc'? """
@@ -359,6 +370,52 @@ class Test_LumpedRLC(unittest.TestCase):
             csx.AddExcitation('src', exc_type=0, exc_val=[0, 0, 1]).AddBox([7, 0, 8], [7, 0, 9])
             csx.AddLumpedElement('rlc', ny='z', R=50, L=1e-9).AddBox([6, 0, line], [6, 0, line+1])
             self.assertEqual(self._is_skipped(fdtd), skipped, f'z line {line}')
+
+    def test_series_element_in_small_cells(self):
+        """ In cells of 50 um (timestep 0.1 ps) the voltage and the current of lumped elements
+        fit their circuits """
+        elements = (dict(R=.5, L=4e-10, C=1e-9), dict(C=3e-9), dict(R=.1, L=1e-13, C=2e-14),
+                    dict(R=200, C=1e-12), dict(L=3e-5), dict(L=4e-10, LEtype=0), dict(R=0))
+        for engine in ('cpu', 'gpu-reference'):
+            fdtd = openEMS(NrTS=10000, EndCriteria=0)
+            fdtd.SetGaussExcite(6e9, 6e9)
+            fdtd.SetOverSampling(1000)   # every timestep
+            fdtd.SetBoundaryCond(['PEC']*6)
+            csx = ContinuousStructure()
+            fdtd.SetCSX(csx)
+            csx.GetGrid().SetDeltaUnit(5e-5)
+            for axis, n_lines in zip('xyz', (4, 3, len(elements) + 1)):
+                csx.GetGrid().SetLines(axis, np.arange(n_lines))
+            source = [1, 1, 0], [1, 1, len(elements)]
+            csx.AddExcitation('src', 0, [0, 0, 1]).AddBox(*source)
+            csx.AddLumpedElement('parallel', ny='z', caps=False, L=2e-10).AddBox(*source)
+            for k, values in enumerate(elements):   # each in a closed box of its own, beside the source
+                csx.AddMetal('floor').AddBox([0, 0, k], [3, 2, k])
+                csx.AddLumpedElement(f'rlc{k}', ny='z', caps=False, **{'LEtype': 1, **values}
+                                     ).AddBox([2, 1, k], [2, 1, k+1])
+                csx.AddProbe(f'u{k}', 0).AddBox([2, 1, k], [2, 1, k+1])
+                csx.AddProbe(f'i{k}', 1, norm_dir=2).AddBox([1.6, .6, k+.5], [2.4, 1.4, k+.5])
+            cwd = os.getcwd()
+            with tempfile.TemporaryDirectory() as path:
+                try:
+                    fdtd.Run(path, verbose=0, engine=engine, numThreads=1)
+                    signals = [[np.loadtxt(f'{p}{k}', comments='%').T for p in 'ui']
+                               for k in range(len(elements))]
+                finally:
+                    os.chdir(cwd)
+            for values, ((t, u), (_, i)) in zip(elements, signals):
+                if values == dict(R=0):   # a short
+                    self.assertLess(np.abs(u).max(), 1e-6*np.abs(signals[0][0][1]).max(), engine)
+                    continue
+                def integral(x):
+                    return np.cumsum(x)*t[1]
+                q = integral(i) - EPS0*5e-5*u   # without the charge of the cell itself
+                # u = L*q" + R*q' + q/C, integrated twice
+                left = (values.get('L', 0)*q + values.get('R', 0)*integral(q)
+                        + integral(integral(q))/values.get('C', np.inf))
+                right = integral(integral(u))
+                error = np.abs(left - right).max()/np.abs(right).max()
+                self.assertLess(error, .02, f'{engine}, {values}')
 
 
 class Test_AddLumpedPort(unittest.TestCase):
@@ -421,7 +478,8 @@ class Test_Run(unittest.TestCase):
         # too little free memory for the fields of the mesh stops the setup before the build, unless told not to check
         os.environ['OPENEMS_AVAILABLE_MEMORY'] = '1000'   # bytes; the 605 nodes need at least 24 each
         try:
-            self.assertNotEqual(self.fdtd.Run(os.path.join(self.tmp.name, 'a'), setup_only=True, verbose=0), 0)
+            with self.assertRaisesRegex(RuntimeError, 'GiB of memory'):
+                self.fdtd.Run(os.path.join(self.tmp.name, 'a'), setup_only=True, verbose=0)
             fdtd = openEMS(NrTS=10)
             fdtd.SetGaussExcite(1e9, 1e9)
             fdtd.SetBoundaryCond(['PEC'] * 6)
@@ -429,6 +487,70 @@ class Test_Run(unittest.TestCase):
             self.assertEqual(fdtd.Run(os.path.join(self.tmp.name, 'b'), setup_only=True, verbose=0, no_memory_check=True), 0)
         finally:
             os.environ.pop('OPENEMS_AVAILABLE_MEMORY', None)
+
+    def test_failed_setup_raises(self):
+        # with the reason, and not as a return value a script does not look at
+        def run(excite=True, csx=None, NrTS=10, **kw):
+            fdtd = openEMS(NrTS=NrTS, **kw)
+            if excite:
+                fdtd.SetGaussExcite(1e9, 1e9)
+            if csx is not None:
+                fdtd.SetCSX(csx)
+            fdtd.Run('sim', verbose=0)
+        flat = _make_csx_with_grid()
+        flat.GetGrid().SetLines('y', [0, 1])
+        coarse = _make_csx_with_grid()
+        coarse.GetGrid().SetDeltaUnit(1)    # cells of meters at 1 GHz
+        negative = ContinuousStructure(CoordSystem=1)
+        for d in 'raz':
+            negative.GetGrid().SetLines(d, [-1, 0, 1, 2])
+        rough = _make_csx_with_grid()
+        rough.AddConductingSheet('cu', conductivity=5.8e7, roughness=1).AddBox([0, 0, 0], [1, 1, 1])   # meant as 1 um
+        for reason, kw in (('geometry',               dict()),
+                           ('excitation',             dict(csx=_make_csx_with_grid(), excite=False)),
+                           ('timestep.*too large',    dict(csx=coarse)),
+                           ('number of timesteps',    dict(csx=_make_csx_with_grid(), NrTS=0)),
+                           ('3 mesh lines.*y',        dict(csx=flat)),
+                           ('radius.*negative',       dict(csx=negative, CoordSystem=1)),
+                           ('roughness.*"cu"',        dict(csx=rough))):
+            with self.subTest(reason), self.assertRaisesRegex(RuntimeError, reason):
+                run(**kw)
+        self.assertEqual(self.fdtd.Run(self.tmp.name, no_simulation=True, verbose=0), 0)
+
+    def test_multi_grid_keeps_the_mesh(self):
+        # the setup of the inner grid cuts the mesh of the user, who gets it back, also after a failure
+        csx = ContinuousStructure(CoordSystem=1)
+        lines = (np.linspace(0, 20, 21), np.linspace(0, 2*np.pi, 17), np.linspace(-10, 10, 5))
+        for n in range(3):
+            csx.GetGrid().SetLines(n, lines[n])
+        csx.GetGrid().SetDeltaUnit(1e-3)
+        fdtd = openEMS(NrTS=10, CoordSystem=1, MultiGrid=[1, 10])   # too few lines inside of 1
+        fdtd.SetGaussExcite(1e9, 1e9)
+        fdtd.SetCSX(csx)
+        with self.assertRaisesRegex(RuntimeError, 'multi grid'):
+            fdtd.Run(self.tmp.name, setup_only=True, verbose=0)
+        fdtd.SetMultiGrid([10])
+        fdtd.Run(self.tmp.name, setup_only=True, verbose=0)
+        for n in range(3):
+            np.testing.assert_array_equal(csx.GetGrid().GetLines(n), lines[n])
+
+    def test_max_time(self):
+        # a time, so another number of timesteps on every mesh, and at most NrTS
+        fdtd = openEMS(NrTS=100, EndCriteria=0, MaxTime=200e-12)
+        fdtd.SetGaussExcite(1e9, 1e9)
+        fdtd.SetCSX(_make_csx_with_grid())
+        def run():
+            fdtd.Run(self.tmp.name, dump_statistics=True, verbose=0)
+            _, dt, steps = np.loadtxt('openEMS_stats.txt', comments='%')[:3]
+            return dt, steps
+        dt_coarse, steps = run()
+        self.assertEqual(steps, int(200e-12/dt_coarse))
+        fdtd.GetCSX().GetGrid().SetLines('z', np.linspace(-5, 5, 9))
+        dt, steps = run()
+        self.assertLess(dt, 0.7*dt_coarse)
+        self.assertEqual(steps, int(200e-12/dt))
+        fdtd.SetMaxTime((2**32 + 5)*dt)   # more timesteps than an int can count
+        self.assertEqual(run()[1], 100)
 
     def test_closed_alpha_dump(self):
         # a dump of a closed cylindrical mesh says if it goes once around, the NF2FF needs it
@@ -450,6 +572,26 @@ class Test_Run(unittest.TestCase):
             with h5py.File(name + '.h5', 'r') as h:
                 self.assertEqual(len(h['Mesh/alpha']), lines)
                 self.assertEqual(bool(h['Mesh'].attrs['closed_alpha']), closed)
+
+    def test_option_of_one_run_only(self):
+        # an option is off again in the next run, also of the same object
+        csx = self.fdtd.GetCSX()
+        csx.AddExcitation('exc', exc_type=0, exc_val=[0, 0, 1]).AddBox([0, 0, -2], [0, 0, 2])
+        csx.AddDump('Et', dump_type=0, file_type=1).AddBox([-2, -2, 0], [2, 2, 0])
+        def output(sim, **kw):
+            self.fdtd.Run(os.path.join(self.tmp.name, sim), **kw)
+            legacy = None
+            if os.path.exists('Et.h5'):
+                with h5py.File('Et.h5', 'r') as h:
+                    legacy = bool(h.attrs.get('legacy_fmt', False))
+            return sorted(os.listdir()), legacy
+        plain = output('plain')
+        self.assertIn('Et.h5', plain[0])
+        for option in ('legacyHDF5Dumps', 'no_simulation', 'disable_dumps', 'debug_material', 'debug_PEC',
+                       'debug_operator', 'debug_boxes', 'debug_CSX', 'dump_statistics'):
+            with self.subTest(option):
+                self.assertNotEqual(output(option, **{option: True}), plain)
+                self.assertEqual(output(option + '_off'), plain)
 
     def test_flush_to_zero_restored(self):
         # the engines flush denormals to zero during the run only, not in the calling process
@@ -484,6 +626,42 @@ class Test_Run(unittest.TestCase):
             with self.subTest(point=point):
                 self.assertAlmostEqual(line/further, 1, delta=0.02)
 
+    def test_soft_source_on_a_conductor(self):
+        # it gives the same voltage as on seamless metal: drawn on it, or beside it with a higher priority
+        shapes = {'on a strip': (0, 1, 4), 'beside a body': (10, 9, 12), 'with the same priority': (10, 8, 12),
+                  'a curve beside a body': (10, 9, 6), 'a curve with the same priority': (10, 8, 6)}
+
+        def voltages(name, add_conductor):
+            csx = _make_csx_with_grid()
+            self.fdtd.SetCSX(csx)
+            conductor = add_conductor(csx)
+            source = csx.AddExcitation('source', exc_type=0, exc_val=[0, 0, 1])
+            water = CSPropDebyeMaterial(csx.GetParameterSet(), order=1, epsilon=2, name='water')
+            water.SetDispersiveMaterialProperty(0, eps_delta=70, eps_relax=1e-10)
+            csx.AddProperty(water)
+            for k, (shape, (beside, prio, w)) in enumerate(shapes.items()):
+                x, y, h = 30-30*(k % 3), 40*(k//3)-20, 6 if beside else 0
+                conductor.AddBox([x-w, y-h, -5], [x+w, y, 5], priority=5)
+                conductor.AddBox([x-w, y, -5], [x+w, y+h, 5], priority=8)
+                if w>6:
+                    water.AddBox([x+6, y-10, -5], [x+14, y+10, 5], priority=9)
+                x += beside
+                if 'curve' in shape:
+                    source.AddCurve([[x, x], [y, y], [0, 2.5]], priority=prio)
+                else:
+                    source.AddBox([x-1, y-1, 0], [x+1, y+1, 2.5], priority=prio)
+                csx.AddProbe('u{}'.format(k), p_type=0).AddBox([x, y, 0], [x, y, 2.5])
+            self.fdtd.Run(os.path.join(self.tmp.name, name), verbose=0)
+            return [np.loadtxt('u{}'.format(k), comments='%')[:, 1] for k in range(len(shapes))]
+        self.fdtd.SetNumberOfTimeSteps(200)
+        metal = voltages('metal', lambda csx: csx.AddMetal('c', seamless=True))
+        for roughness in (0, 1e-6):
+            copper = voltages('copper', lambda csx: csx.AddConductingSheet('c', conductivity=5.8e7, thickness=35e-6, roughness=roughness, seamless=True))
+            for shape, u, expected in zip(shapes, copper, metal):
+                with self.subTest(shape, roughness=roughness):
+                    np.testing.assert_allclose(u, expected, atol=0.01*np.abs(metal[0]).max())
+        self.assertGreater(np.abs(metal[1]).max(), 2*np.abs(metal[2]).max())
+
     def test_unstable_run(self):
         # a run whose fields overflow ends early and with an error, but its results are written
         self.fdtd.SetNumberOfTimeSteps(1000)
@@ -505,6 +683,71 @@ class Test_Run(unittest.TestCase):
         self.fdtd.SetNumberOfTimeSteps(90)   # less than one period: the run ends before that check
         with self.assertRaisesRegex(RuntimeError, 'unstable'):
             self.fdtd.Run('sim', verbose=0)
+
+
+_CONDUCTOR_MODELS_SCRIPT = """
+import os, sys
+from CSXCAD import ContinuousStructure
+from openEMS.openEMS import openEMS
+
+for case in ('smooth', 'polyhedron', 'rough', 'seamless', 'curved', 'tilted', 'body', 'mixed', 'on_body', 'line', 'point'):
+    print('CASE ' + case, flush=True)
+    fdtd = openEMS(NrTS=10)
+    fdtd.SetGaussExcite(1e9, 1e9)
+    fdtd.SetBoundaryCond(['PEC'] * 6)
+    csx = ContinuousStructure()
+    fdtd.SetCSX(csx)
+    grid = csx.GetGrid()
+    grid.SetDeltaUnit(1e-3)
+    for axis in 'xyz':
+        grid.SetLines(axis, range(13))
+    csx.AddExcitation('src', 0, [1, 0, 0]).AddBox([1, 1, 1], [2, 1, 1])
+    metal = csx.AddConductingSheet('metal', conductivity=5.8e7, thickness=1e-6,
+                                  roughness=1e-6 if case=='rough' else 0, seamless=case=='seamless')
+    if case=='line':
+        metal.AddBox([2, 2, 3], [10, 2, 3])
+    elif case=='point':
+        metal.AddBox([2.5, 2, 3], [2.5, 2, 3])
+    elif case=='curved':
+        metal.AddCylindricalShell([6, 6, 2], [6, 6, 10], radius=3, shell_width=0)
+    elif case in ('polyhedron', 'tilted'):
+        # an open surface, e.g. from an STL file
+        sheet = metal.AddPolyhedron()
+        for x, y in ((2, 2), (10, 2), (10, 10), (2, 10)):
+            sheet.AddVertex(x, y, x if case=='tilted' else 3)
+        sheet.AddFace([0, 1, 2])
+        sheet.AddFace([0, 2, 3])
+    elif case!='body':
+        metal.AddBox([2, 2, 3], [10, 10, 3], priority=5)
+    if case in ('body', 'mixed'):
+        metal.AddBox([2, 2, 6], [10, 10, 9])
+    if case=='on_body':     # the sheet is a part of its surface
+        metal.AddBox([2, 2, 3], [10, 10, 6])
+    if fdtd.Run(os.path.join(sys.argv[1], case), setup_only=True, verbose=1, numThreads=2):
+        sys.exit(1)
+"""
+
+
+class Test_ConductorModels(unittest.TestCase):
+    def test_setup(self):
+        # Capture native operator statistics for all cases in one child process.
+        with tempfile.TemporaryDirectory() as tmp:
+            result = subprocess.run([sys.executable, '-c', _CONDUCTOR_MODELS_SCRIPT, tmp],
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                    universal_newlines=True)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        logs = dict(part.split('\n', 1) for part in result.stdout.split('CASE ')[1:])
+        for name, sheet, surface in [('smooth', True, False), ('polyhedron', True, False),
+                                     ('rough', False, True), ('seamless', False, True),
+                                     ('curved', False, True), ('tilted', False, True),
+                                     ('body', False, True), ('mixed', True, True), ('on_body', False, True),
+                                     ('line', False, False), ('point', False, False)]:
+            with self.subTest(case=name):
+                self.assertEqual('--- Conducting Sheet Extension ---' in logs[name], sheet)
+                self.assertEqual('--- Conductor Surface Impedance Extension ---' in logs[name], surface)
+                self.assertEqual('fallback to PEC' in logs[name], not (sheet or surface))
+        self.assertRegex(logs['line'], r'Number of PEC edges\s*:\s*8\b')
+        self.assertRegex(logs['point'], r'Number of PEC edges\s*:\s*1\b')
 
 
 _NUM_THREADS_SCRIPT = """
@@ -576,7 +819,7 @@ class Test_FDDumpRequest(unittest.TestCase):
         # DUMP_FD in sim_path: the FD dumps are written at the first timesteps and again, in place,
         # at the end, as without the request; the file is removed
         with tempfile.TemporaryDirectory() as tmp:
-            f0 = []
+            f0, ids = [], set()
             for mode in ('request', 'none'):
                 sim = os.path.join(tmp, mode)
                 out = subprocess.run([sys.executable, '-c', _FD_DUMP_SCRIPT, sim, mode],
@@ -586,53 +829,140 @@ class Test_FDDumpRequest(unittest.TestCase):
                 self.assertFalse(os.path.exists(os.path.join(sim, 'DUMP_FD')))
                 with h5py.File(os.path.join(sim, 'Ef.h5'), 'r') as h:
                     f0.append(np.array(h['/FieldData/FD/f0']))
+                    ids.add(h.attrs['data_id'])
         np.testing.assert_allclose(f0[0], f0[1], rtol=0, atol=1e-6*np.abs(f0[1]).max())
+        self.assertEqual(len(ids), 2)
 
 
-_SHEET_SCRIPT = """
+class Test_PrimitiveLookup(unittest.TestCase):
+    def test_same_model(self):
+        # The setup looks only at the primitives near a node, by their bounding boxes, and takes the
+        # one of the highest priority. The same model in another form gives the same operator, materials
+        # and fields: every box moved by nothing, as the bounding box of a transformed one is not used,
+        # more boxes hidden below others, and the material around them as the background, not a box
+        files = {}
+        for other in (False, True):
+            rng = np.random.RandomState(1)
+            fdtd = openEMS(NrTS=30, EndCriteria=0)
+            fdtd.SetGaussExcite(5e9, 5e9)
+            fdtd.SetBoundaryCond(['PML_4', 'PEC', 'PEC', 'PML_4', 'PEC', 'PEC'])
+            csx = ContinuousStructure()
+            fdtd.SetCSX(csx)
+            for d in 'xyz':
+                csx.GetGrid().SetLines(d, np.linspace(-15, 15, 31) + rng.uniform(-0.2, 0.2, 31))
+            csx.GetGrid().SetDeltaUnit(1e-3)
+            debye = CSPropDebyeMaterial(csx.GetParameterSet(), order=1, epsilon=2)
+            debye.SetDispersiveMaterialProperty(0, eps_delta=2, eps_relax=1e-11)
+            lorentz = CSPropLorentzMaterial(csx.GetParameterSet(), order=1, epsilon=3)
+            lorentz.SetDispersiveMaterialProperty(0, eps_plasma=5e9, eps_relax=1e-10)
+            for prop in (debye, lorentz):
+                csx.AddProperty(prop)
+            mat, pec = csx.AddMaterial('mat', epsilon=4, kappa=0.1), csx.AddMetal('pec')
+            sheet = csx.AddConductingSheet('sheet', conductivity=1e4, thickness=1e-5)
+            boxes = []
+            for i in range(24):
+                start = rng.uniform(-15, 10, 3)
+                stop = start + rng.uniform(1, 5, 3)
+                boxes.append([debye, lorentz, mat, pec][i % 4].AddBox(start, stop, priority=2*i))
+                if other and i % 4 == 2:
+                    pec.AddBox(start, stop, priority=2*i - 1)
+            for i in range(6):
+                # in a mesh plane
+                start = rng.uniform(-10, 5, 3)
+                stop = start + rng.uniform(3, 8, 3)
+                start[i % 3] = stop[i % 3] = csx.GetGrid().GetLine('xyz'[i % 3], 8 + i)
+                boxes.append(sheet.AddBox(start, stop, priority=60))
+                if other:
+                    (debye, lorentz)[i % 2].AddBox(start, stop, priority=59)
+            if other:
+                z = csx.GetGrid().GetLine('z', 15)
+                sheet.AddBox([-3, -3, z], [3, 3, z], priority=70)
+                for box in boxes:
+                    box.AddTransform('Translate', [0, 0, 0])
+            mat.AddBox([-4] * 3, [4] * 3, priority=80)
+            if other:
+                csx.GetBackgroundMaterial().SetEpsilon(2)
+            else:
+                csx.AddMaterial('around', epsilon=2).AddBox([-40] * 3, [40] * 3, priority=-1)
+            csx.AddExcitation('ex', 0, [0, 0, 1]).AddBox([-2] * 3, [2] * 3)
+            csx.AddDump('Et', dump_type=0, dump_mode=0, file_type=1).AddBox([-15] * 3, [15] * 3)
+            cwd = os.getcwd()
+            with tempfile.TemporaryDirectory() as tmp:
+                try:
+                    fdtd.Run(tmp, verbose=0, debug_operator=True, debug_material=True, debug_PEC=True)
+                finally:
+                    os.chdir(cwd)
+                files[other] = {f.name: f.read_bytes() for f in Path(tmp).iterdir() if f.suffix != '.h5'}
+                with h5py.File(os.path.join(tmp, 'Et.h5'), 'r') as h:
+                    td = h['/FieldData/TD']
+                    files[other]['Et'] = np.array(td[sorted(td)[-1]]).tobytes()
+        self.assertGreater(len(files[False]), 4)
+        self.assertEqual(set(files[False]), set(files[True]))
+        for name in files[False]:
+            self.assertTrue(files[False][name] == files[True][name], name)
+
+
+_FD_SAMPLING_SCRIPT = """
 import sys
 import numpy as np
 from CSXCAD import ContinuousStructure
 from openEMS.openEMS import openEMS
-fdtd = openEMS(NrTS=10, EndCriteria=0)
-fdtd.SetGaussExcite(1e9, 1e9)
-fdtd.SetBoundaryCond(['PEC'] * 6)
+f_max = 3e9
+fdtd = openEMS(NrTS=2000, EndCriteria=0, TimeStep=4e-12)
+if sys.argv[2] == 'sine':
+    fdtd.SetSinusExcite(f_max)
+    freq = [1]
+else:
+    fdtd.SetGaussExcite(0, f_max)
+    freq = [0.9]
+fdtd.SetBoundaryCond(['PEC', 'PEC', 'PMC', 'PMC', 'PML_8', 'PML_8'])
 csx = ContinuousStructure()
 fdtd.SetCSX(csx)
 grid = csx.GetGrid()
 grid.SetDeltaUnit(1e-3)
-for d in 'xyz':
-    grid.SetLines(d, np.linspace(-10, 10, 21))
-csx.AddExcitation('ex', 0, [0, 0, 1]).AddBox([0, 0, -2], [0, 0, 2])
-sheet = csx.AddConductingSheet('sheet', conductivity=5.8e7, thickness=35e-6)
-# curved: the z edges at (5, 0), (3, 4), ... lie on it
-ids = [sheet.AddCylindricalShell([0, 0, -5], [0, 0, 5], radius=5, shell_width=0).GetID()]
-# tilted (z = x) and flat (z = 0) open surfaces
-for z in ([-8, 8, 8, -8], [0, 0, 0, 0]):
-    ph = sheet.AddPolyhedron()
-    for v in zip([-8, 8, 8, -8], [-8, -8, 8, 8], z):
-        ph.AddVertex(*v)
-    ph.AddFace([0, 1, 2])
-    ph.AddFace([0, 2, 3])
-    ids.append(ph.GetID())
-print('ids', *ids)
-fdtd.Run(sys.argv[1], verbose=0)
+grid.SetLines('x', [0, 2.5, 5])
+grid.SetLines('y', [0, 2.5, 5])
+grid.SetLines('z', np.arange(0, 121, 2.5))
+csx.AddExcitation('ex', 0, [1, 0, 0]).AddBox([0, 0, 25], [5, 5, 25])
+def probe(name, z, freq, factor=None):
+    p = csx.AddProbe(name, 0, frequency=np.array(freq)*f_max, over_sampling=factor)
+    p.AddBox([0, 2.5, z], [5, 2.5, z])
+for z in (40, 50, 65):
+    probe('z%d' % z, z, freq)
+    probe('ref%d' % z, z, freq, 4)
+probe('low_first', 40, [0.3, 1])
+probe('high_first', 40, [1, 0.3])
+probe('low', 40, [0.04], 1)
+probe('above', 40, [1.5], 2)
+probe('far_above', 40, [3.7])
+probe('every', 40, [0.1], 100)
+csx.AddDump('dump', dump_type=10, file_type=1, frequency=[f_max]).AddBox([0, 0, 40], [5, 5, 60])
+fdtd.Run(sys.argv[1], verbose=2)
 """
 
 
-class Test_ConductingSheet(unittest.TestCase):
-    def test_only_in_a_mesh_plane(self):
-        # the sheet model only for a sheet in a mesh plane: curved and tilted ones fall back to PEC
+class Test_FDSampling(unittest.TestCase):
+    def run_line(self, signal):
+        # the largest error of the probes close to the highest excited frequency, and what openEMS prints
         with tempfile.TemporaryDirectory() as tmp:
-            out = subprocess.run([sys.executable, '-c', _SHEET_SCRIPT, os.path.join(tmp, 'sim')],
-                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                 universal_newlines=True, check=True, cwd=tmp)
-        curved, tilted, flat = out.stdout.split('ids')[1].split()[:3]
-        pec = lambda i: any('(ID: {})'.format(i) in line and 'fallback to PEC' in line
-                            for line in out.stderr.splitlines())
-        self.assertTrue(pec(curved), out.stderr)
-        self.assertTrue(pec(tilted), out.stderr)
-        self.assertFalse(pec(flat), out.stderr)
+            sim = os.path.join(tmp, 'sim')
+            out = subprocess.run([sys.executable, '-c', _FD_SAMPLING_SCRIPT, sim, signal], stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE, universal_newlines=True, check=True, cwd=tmp).stdout
+            volt = {name: np.loadtxt(os.path.join(sim, name + '_FD'), comments='%')[1:] @ [1, 1j]
+                    for name in ('z40', 'ref40', 'z50', 'ref50', 'z65', 'ref65')}
+        return max(abs(volt['z' + z] / volt['ref' + z] - 1) for z in ('40', '50', '65')), out
+
+    def test_sine(self):
+        error, _ = self.run_line('sine')
+        self.assertLess(error, 0.02)
+
+    def test_pulse(self):
+        error, out = self.run_line('pulse')
+        self.assertLess(error, 0.01)
+        # 41 timesteps per Nyquist interval, a time domain sample every 10 of them
+        every = dict(re.findall(r"'(\w+)': .*frequency-domain accumulation every (\d+) timestep\(s\)$", out, re.M))
+        self.assertEqual(every, {'z40': '20', 'z50': '20', 'z65': '20', 'low_first': '20', 'high_first': '20',
+                                 'low': '40', 'above': '13', 'dump': '20'})   # the others: as the time domain
 
 
 _GPU_ENGINE_SCRIPT = """

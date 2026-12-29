@@ -339,22 +339,14 @@ public:
 		m_Op.ilv = up(op->v_RLC_ilv);
 		m_Op.i2v = up(op->v_RLC_i2v);
 		m_Op.share = up(op->v_RLC_share);
-		m_Op.vv1 = up(op->v_RLC_vv1);
-		m_Op.vv2 = up(op->v_RLC_vv2);
-		m_Op.vj1 = up(op->v_RLC_vj1);
-		m_Op.vj2 = up(op->v_RLC_vj2);
-		m_Op.jv0 = up(op->v_RLC_jv0);
-		m_Op.jv1 = up(op->v_RLC_jv1);
-		m_Op.jv2 = up(op->v_RLC_jv2);
-		m_Op.jj1 = up(op->v_RLC_jj1);
-		m_Op.jj2 = up(op->v_RLC_jj2);
+		m_Op.uq = up(op->v_RLC_uq);
+		m_Op.xq = up(op->v_RLC_xq);
 		const std::vector<float> zero(std::max<size_t>(count, 1), 0.0f);
 		m_Op.Il = Upload(m_B, zero);
-		for (int r=0; r<3; ++r)
-		{
-			m_Vd[r] = Upload(m_B, zero);
-			m_J[r] = Upload(m_B, zero);
-		}
+		m_Op.U = Upload(m_B, zero);
+		m_Op.X = Upload(m_B, zero);
+		m_Vd[0] = Upload(m_B, zero);
+		m_Vd[1] = Upload(m_B, zero);
 	}
 
 	virtual void Hook(bool currents, GPU_Hook h, const Engine_Box& box, unsigned int ts)
@@ -369,24 +361,19 @@ public:
 		if (!m_Count)
 			return;
 		AddDeviceState(state, m_B, "Il", m_Op.Il, m_Count);
-		for (int r=0; r<3; ++r)
-		{
+		AddDeviceState(state, m_B, "U", m_Op.U, m_Count);
+		AddDeviceState(state, m_B, "X", m_Op.X, m_Count);
+		for (int r=0; r<2; ++r)
 			AddDeviceState(state, m_B, "Vd." + std::to_string(r), m_Vd[r], m_Count);
-			AddDeviceState(state, m_B, "J." + std::to_string(r), m_J[r], m_Count);
-		}
 	}
 
 protected:
-	// the rings hold timesteps ts, ts-1, ts-2 at [ts%3], [(ts+2)%3], [(ts+1)%3], see Engine_Ext_LumpedRLC
+	// the ring holds timesteps ts and ts-1 at [ts%2] and [(ts+1)%2], see Engine_Ext_LumpedRLC
 	void Run(const Engine_Box& box, unsigned int ts, bool pre)
 	{
 		m_Op.volt = m_B->DeviceField(false);
-		m_Op.Vd0 = m_Vd[ts%3];
-		m_Op.Vd1 = m_Vd[(ts+2)%3];
-		m_Op.Vd2 = m_Vd[(ts+1)%3];
-		m_Op.J0 = m_J[ts%3];
-		m_Op.J1 = m_J[(ts+2)%3];
-		m_Op.J2 = m_J[(ts+1)%3];
+		m_Op.Vd0 = m_Vd[ts%2];
+		m_Op.Vd1 = m_Vd[(ts+1)%2];
 		if (pre)
 		{
 			m_Op.mode = 0;
@@ -406,8 +393,7 @@ protected:
 	std::vector<uint64_t> m_Nodes;
 	bool m_Serial = false;
 	Op_LumpedRLC m_Op;
-	float* m_Vd[3];
-	float* m_J[3];
+	float* m_Vd[2];
 	size_t m_Count = 0;
 };
 
@@ -648,7 +634,7 @@ protected:
 /***************************************************************************************************/
 
 //! Engine_Ext_LorentzMaterial (also the conducting sheets) and Engine_Ext_DebyeMaterial on the device, for the dispersive
-//! materials the cell model does not fuse (CellModel::Analyse(): a cylindrical mesh, more than four poles of a kind, ...)
+//! materials the cell model does not fuse (CellModel::Analyse(): a cylindrical mesh, more than CellModel::MAX_POLES poles in total, ...)
 class GPU_Ext_Dispersive : public GPU_Extension
 {
 public:

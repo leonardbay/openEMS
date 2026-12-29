@@ -1,5 +1,6 @@
 """Save and resume against an unbroken run, per engine: a small board with an 8-cell PML, conducting sheets, FR-4 with
-loss, a lumped port, a lumped L and a lumped C (RLC state), an NF2FF box and a current dump (FD sums). A fixed number of
+loss, a copper body (surface impedance), a lumped port, a lumped L, a lumped C and a series R-L-C (RLC state), an NF2FF box
+and a current dump (FD sums). A fixed number of
 timesteps (no end criteria), so both runs stop at the same step. Pass: the probes' time-domain files (their header's
 date line aside) and every FD dump dataset equal, bit for bit.
 
@@ -36,6 +37,10 @@ def build(nrts):
     c.AddBox([6, 6, -1], [6, 6, 0], priority=50)
     l = csx.AddLumpedElement("L1", ny="z", caps=True, L=10e-9, LEtype=0)
     l.AddBox([-6, 6, -1], [-6, 6, 0], priority=50)
+    s = csx.AddLumpedElement("RLC1", ny="z", caps=True, R=0.5, L=0.4e-9, C=1e-9, LEtype=1)
+    s.AddBox([0, 6, -1], [0, 6, 0], priority=50)
+    body = csx.AddConductingSheet("body", conductivity=5.8e7, thickness=2e-3)
+    body.AddBox([-4, -2, 0], [4, 2, 4], priority=10)
     fdtd.AddLumpedPort(1, 50, [0, -6, -1], [0, -6, 0], "z", 1.0, priority=60)
     fdtd.CreateNF2FFBox(frequency=[1.5e9])
     csx.AddDump("J_top", dump_type=13, dump_mode=0, file_type=1, frequency=[1.5e9]).AddBox([-20, -20, 0], [20, 20, 0])

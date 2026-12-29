@@ -24,6 +24,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <stdexcept>
 
 using std::cout;
 using std::cerr;
@@ -62,6 +63,14 @@ double Operator_Cylinder::GetRawDiscDelta(int ny, const int pos) const
 		return (discLines[1][2] - discLines[1][1]);
 
 	return Operator::GetRawDiscDelta(ny,pos);
+}
+
+// The first dual cell of a closed alpha mesh is half of the last and half of the first cell
+double Operator_Cylinder::GetDiscDelta(int n, unsigned int pos, bool dualMesh) const
+{
+	if (CC_closedAlpha && dualMesh && (n==1) && (pos==0))
+		return 0.5*(GetRawDiscDelta(1,-1) + GetRawDiscDelta(1,0));
+	return Operator::GetDiscDelta(n,pos,dualMesh);
 }
 
 void Operator_Cylinder::WrapAlpha(const double coords[3], double wrapped[3]) const
@@ -178,7 +187,7 @@ double Operator_Cylinder::GetNodeArea(int ny, const unsigned int pos[3], bool du
 	if (pos[0]>=numLines[0]) return 0.0;
 	if (ny==2)
 	{
-		double da = Operator::GetEdgeLength(1,pos,dualMesh)/gridDelta;
+		double da = Operator::GetEdgeLength(1,pos,!dualMesh)/gridDelta;
 		double r1,r2;
 
 		if (dualMesh)
@@ -251,7 +260,8 @@ double Operator_Cylinder::GetMinMeshStep() const
 
 double Operator_Cylinder::GetCellVolume(const unsigned int pos[3], bool dualMesh) const
 {
-	return GetEdgeArea(2,pos,dualMesh)*GetEdgeLength(2,pos,dualMesh);
+	// the z-face of a cell is the area of an edge of the other mesh
+	return GetEdgeArea(2,pos,!dualMesh)*GetEdgeLength(2,pos,dualMesh);
 }
 
 double Operator_Cylinder::GetEdgeArea(int ny, const unsigned int pos[3], bool dualMesh) const
@@ -277,7 +287,7 @@ void Operator_Cylinder::GetECGeometry(int n, bool dual, const unsigned int pos[3
 		area = other[2][pos[2]] * other[0][pos[0]];
 	else             // GetNodeArea(2): the ring segment
 	{
-		const double da = length[1][pos[1]]/gridDelta;
+		const double da = other[1][pos[1]]/gridDelta;
 		double r1, r2;
 		if (dual)
 		{
@@ -399,7 +409,11 @@ void Operator_Cylinder::SetPEC(int n, const unsigned int pos[3])
 {
 	Operator::SetPEC(n, pos);
 	if ((n==2) && (pos[0]==0))
+	{
 		m_AxisPEC[pos[2]] = 1;
+		if (m_Cyl_Ext)
+			m_Cyl_Ext->SetAxisPEC(pos[2]);
+	}
 }
 
 Grid_Path Operator_Cylinder::FindPath(double start[], double stop[])
@@ -551,8 +565,11 @@ Grid_Path Operator_Cylinder::FindPath(double start[], double stop[])
 	return path;
 }
 
-bool Operator_Cylinder::SetupCSXGrid(CSRectGrid* grid)
+void Operator_Cylinder::SetupCSXGrid(CSRectGrid* grid)
 {
+	if ((grid->GetQtyLines(0)==0) || (grid->GetQtyLines(1)==0))
+		return Operator::SetupCSXGrid(grid);   // no lines to look at below; this throws, it needs 3 in every direction
+
 	unsigned int alphaNum;
 	double* alphaLines = NULL;
 	alphaLines = grid->GetLines(1,alphaLines,alphaNum,true);
@@ -568,9 +585,8 @@ bool Operator_Cylinder::SetupCSXGrid(CSRectGrid* grid)
 	}
 	else if (minmaxA>2*PI)
 	{
-		cerr << "Operator_Cylinder::SetupCSXGrid: Alpha Max-Min must not be larger than 2*PI!!!" << endl;
 		Reset();
-		return false;
+		throw std::runtime_error("the mesh must not cover more than 2*pi in alpha");
 	}
 	else
 	{
@@ -580,9 +596,8 @@ bool Operator_Cylinder::SetupCSXGrid(CSRectGrid* grid)
 	CC_R0_included = false;
 	if (grid->GetLine(0,0)<0)
 	{
-		cerr << "Operator_Cylinder::SetupCSXGrid: r<0 not allowed in Cylinder Coordinates!!!" << endl;
 		Reset();
-		return false;
+		throw std::runtime_error("the radius of a cylindrical mesh must not be negative");
 	}
 	else if (grid->GetLine(0,0)==0.0)
 	{
@@ -591,16 +606,13 @@ bool Operator_Cylinder::SetupCSXGrid(CSRectGrid* grid)
 		CC_R0_included = CC_closedAlpha;  //needed for correct ec-calculation, deactivate if closed cylinder is false... --> E_r = 0 anyways
 	}
 
-	if (Operator::SetupCSXGrid(grid)==false)
-		return false;
+	Operator::SetupCSXGrid(grid);
 
 	if (CC_closedAlpha || CC_R0_included)
 	{
 		m_Cyl_Ext = new Operator_Ext_Cylinder(this);
 		this->AddExtension(m_Cyl_Ext);
 	}
-
-	return true;
 }
 
 // PEC boundaries, but none on the first alpha line of a closed mesh: it has no end there

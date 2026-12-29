@@ -37,6 +37,7 @@
 #include "FDTD/extensions/operator_ext_debyematerial.h"
 #include "FDTD/extensions/operator_ext_lumpedRLC.h"
 #include "FDTD/extensions/operator_ext_conductingsheet.h"
+#include "FDTD/extensions/operator_ext_surfaceimpedance.h"
 #include "FDTD/extensions/operator_ext_steadystate.h"
 #include "FDTD/extensions/operator_ext_absorbing_bc.h"
 #include "FDTD/extensions/engine_ext_steadystate.h"
@@ -65,6 +66,7 @@
 #include "CSPropProbeBox.h"
 #include "CSPrimBox.h"
 #include "CSPropDumpBox.h"
+#include "CSUseful.h"
 
 using namespace std;
 namespace po = boost::program_options;
@@ -90,6 +92,7 @@ openEMS::openEMS()
 	Eng_Ext_SSD=NULL;
 	m_CSX=NULL;
 	PA=NULL;
+	NrTS = 1e9;
 	Enable_Dumps = true;
 	DebugMat = false;
 	DebugOp = false;
@@ -181,71 +184,36 @@ void openEMS::collectCommandLineArguments()
 			"disable-dumps",
 			po::bool_switch()->notifier(
 				[&](bool val) {
-					if (!val) return;
-					cout << "openEMS - force-disabling all field dumps" << endl;
 					SetEnableDumps(!val);
+					if (val)
+						cout << "openEMS - force-disabling all field dumps" << endl;
 				}
 			),
 			"Disable all field dumps for faster simulation"
 		)
 		(
 			"debug-material",
-			po::bool_switch()->notifier(
-				[&](bool val)
-				{
-					if (!val) return;
-					cout << "openEMS - dumping material to 'material_dump.vtk'" << endl;
-					DebugMaterial();
-				}
-			),
+			SwitchOption(DebugMat, "dumping material to 'material_dump.vtk'"),
 			"Dump material distribution to a vtk file for debugging"
 		)
 		(
 			"debug-PEC",
-			po::bool_switch()->notifier(
-				[&](bool val)
-				{
-					if (!val) return;
-					cout << "openEMS - dumping PEC info to 'PEC_dump.vtk'" << endl;
-					DebugPEC();
-				}
-			),
+			SwitchOption(m_debugPEC, "dumping PEC info to 'PEC_dump.vtk'"),
 			"Dump metal distribution to a vtk file for debugging"
 		)
 		(
 			"debug-operator",
-			po::bool_switch()->notifier(
-				[&](bool val)
-				{
-					if (!val) return;
-					cout << "openEMS - dumping operator to 'operator_dump.vtk'" << endl;
-					DebugOperator();
-				}
-			),
+			SwitchOption(DebugOp, "dumping operator to 'operator_dump.vtk'"),
 			"Dump operator to vtk file for debugging (the CPU and GPU engines: also their cell model, 'cellmodel_dump.h5')"
 		)
 		(
 			"debug-boxes",
-			po::bool_switch()->notifier(
-				[&](bool val)
-				{
-					if (!val) return;
-					cout << "openEMS - dumping boxes to 'box_dump*.vtk'" << endl;
-					DebugBox();
-				}
-			),
+			SwitchOption(m_debugBox, "dumping boxes to 'box_dump*.vtk'"),
 			"Dump e.g. probe boxes to vtk file for debugging"
 		)
 		(
 			"debug-CSX",
-			po::bool_switch()->notifier(
-				[&](bool val)
-				{
-					if (!val) return;
-					cout << "openEMS - dumping CSX geometry to 'debugCSX.xml'" << endl;
-					DebugCSX();
-				}
-			),
+			SwitchOption(m_debugCSX, "dumping CSX geometry to 'debugCSX.xml'"),
 			"Write CSX geometry file to debugCSX.xml"
 		)
 		(
@@ -329,14 +297,7 @@ void openEMS::collectCommandLineArguments()
 		)
 		(
 			"no-simulation",
-			po::bool_switch()->notifier(
-				[&](bool val)
-				{
-					if (!val) return;
-					cout << "openEMS - disabling simulation => preprocessing only" << endl;
-					m_no_simulation = true;
-				}
-			),
+			SwitchOption(m_no_simulation, "disabling simulation => preprocessing only"),
 			"only run preprocessing; do not simulate"
 		)
 		(
@@ -351,30 +312,14 @@ void openEMS::collectCommandLineArguments()
 		)
 		(
 			"dump-statistics",
-			po::bool_switch()->notifier(
-				[&](bool val)
-				{
-					if (!val) return;
-					cout << "openEMS - dump simulation statistics to '"
-						 << OPENEMS_RUN_STAT_FILE << "' and '"
-						 << OPENEMS_STAT_FILE << "'" << endl;
-					m_DumpStats = true;
-				}
-			),
+			SwitchOption(m_DumpStats, "dump simulation statistics to '" OPENEMS_RUN_STAT_FILE "' and '" OPENEMS_STAT_FILE "'"),
 			"dump simulation statistics to '" OPENEMS_RUN_STAT_FILE
 			"' and '" OPENEMS_STAT_FILE "'"
 		)
 		(
 			"exact-endcriteria",
-			po::bool_switch()->notifier(
-				[&](bool val)
-				{
-					if (!val) return;
-					cout << "openEMS - evaluating the end criteria on a fixed timestep schedule "
-						 << "for a machine-independent stopping point (reduces speed)" << endl;
-					m_exactEndCriteria = true;
-				}
-			),
+			SwitchOption(m_exactEndCriteria, "evaluating the end criteria on a fixed timestep schedule "
+				"for a machine-independent stopping point (reduces speed)"),
 			"evaluate the energy end criteria every Nyquist timesteps for the whole "
 			"run, not only during its first minute and then every few seconds of "
 			"wall-clock time, so the run stops at the same timestep regardless of "
@@ -485,7 +430,13 @@ void openEMS::WelcomeScreen()
 	cout << openEMS::GetExtLibsInfo("\t") << endl;
 }
 
-bool openEMS::CheckMemory() const
+unsigned int openEMS::GetMaxTimesteps() const
+{
+	const double steps = m_maxTime/FDTD_Op->GetTimestep();   // can be more than an int holds
+	return ((m_maxTime>0) && (steps<NrTS)) ? (unsigned int)steps : NrTS;
+}
+
+void openEMS::CheckMemory() const
 {
 	// what the engine cannot do without, per node: the E and H fields (24 bytes); the basic engine keeps
 	// its coefficients dense (48 bytes) for the run, the SSE engine builds into them next to the index of
@@ -499,7 +450,7 @@ bool openEMS::CheckMemory() const
 	const double need = perNode*nodes;
 	const size_t avail = AvailableMemory();
 	if (avail==0)
-		return true;   // the system does not say
+		return;   // the system does not say
 	const double GiB = 1024.0*1024.0*1024.0;
 	// formatted on their own stream: setprecision on cout or cerr would stay set for everything printed after
 	std::ostringstream msg;
@@ -511,12 +462,11 @@ bool openEMS::CheckMemory() const
 		msg.str("");
 	}
 	if (need<=avail)
-		return true;
-	msg << "openEMS::SetupFDTD: Error, the mesh of " << nodes/1e6 << " MCells needs at least " << need/GiB
+		return;
+	msg << "the mesh of " << nodes/1e6 << " MCells needs at least " << need/GiB
 	    << " GiB of memory with this engine, " << avail/GiB << " GiB are available. Check the mesh,"
 	    << " or set up anyway with --no-memory-check.";
-	cerr << msg.str() << endl;
-	return false;
+	throw std::runtime_error(msg.str());
 }
 
 bool openEMS::SetupBoundaryConditions()
@@ -628,7 +578,7 @@ void openEMS::SetVerboseLevel(int level)
     g_settings.SetVerboseLevel(level);
 }
 
-bool openEMS::SetupProcessing()
+void openEMS::SetupProcessing()
 {
 	//*************** setup processing ************//
 	if (g_settings.GetVerboseLevel()>0)
@@ -721,8 +671,8 @@ bool openEMS::SetupProcessing()
 				if (pb->GetProbeType()==11)
 					proc->SetDualTime(true);
 				// an explicit per-box override applies to both TD and FD; absent that, TD keeps the
-				// global OverSampling default while FD defaults to 1 (plain Nyquist rate) so existing
-				// simulations keep their FD/SAR results and performance unless they opt in
+				// global OverSampling default while FD is sampled as often as its frequency needs,
+				// see Processing::AddFrequency()
 				unsigned int probeOverSampling = (pb->GetOverSampling()>=0) ? (unsigned int)pb->GetOverSampling() : m_OverSampling;
 				unsigned int probeFDOverSampling = (pb->GetOverSampling()>=0) ? (unsigned int)pb->GetOverSampling() : 1;
 				proc->SetProcessInterval(Nyquist/probeOverSampling);
@@ -744,8 +694,7 @@ bool openEMS::SetupProcessing()
 					cout << "openEMS::SetupProcessing: probe '" << proc->GetName() << "': time-domain sampling every "
 						 << proc->GetProcessInterval() << " timestep(s) (Nyquist/" << Nyquist/proc->GetProcessInterval() << ")";
 					if ((pb->CountFDSamples()>0) && (proc->GetFDInterval()!=proc->GetProcessInterval()))
-						cout << ", frequency-domain accumulation every " << proc->GetFDInterval() << " timestep(s) (Nyquist/"
-							 << Nyquist/proc->GetFDInterval() << ")";
+						cout << ", frequency-domain accumulation every " << proc->GetFDInterval() << " timestep(s)";
 					cout << endl;
 				}
 				PA->AddProcessing(proc);
@@ -799,8 +748,8 @@ bool openEMS::SetupProcessing()
 					{
 						ProcField->SetEnable(Enable_Dumps);
 						// an explicit per-box override applies to both TD and FD; absent that, TD keeps the
-						// global OverSampling default while FD defaults to 1 (plain Nyquist rate) so existing
-						// simulations keep their FD/SAR results and performance unless they opt in
+						// global OverSampling default while FD is sampled as often as its frequency needs,
+						// see Processing::AddFrequency()
 						unsigned int dumpOverSampling = (db->GetOverSampling()>=0) ? (unsigned int)db->GetOverSampling() : m_OverSampling;
 						unsigned int dumpFDOverSampling = (db->GetOverSampling()>=0) ? (unsigned int)db->GetOverSampling() : 1;
 						ProcField->SetProcessInterval(Nyquist/dumpOverSampling);
@@ -863,8 +812,7 @@ bool openEMS::SetupProcessing()
 							cout << "openEMS::SetupProcessing: dump '" << ProcField->GetName() << "': ";
 							// FD/SAR dumps only ever accumulate on the FD interval; ProcessInterval is not used for those
 							if (db->CountFDSamples()>0)
-								cout << "frequency-domain accumulation every " << ProcField->GetFDInterval() << " timestep(s) (Nyquist/"
-									 << Nyquist/ProcField->GetFDInterval() << ")";
+								cout << "frequency-domain accumulation every " << ProcField->GetFDInterval() << " timestep(s)";
 							else
 								cout << "time-domain sampling every " << ProcField->GetProcessInterval() << " timestep(s) (Nyquist/"
 									 << Nyquist/ProcField->GetProcessInterval() << ")";
@@ -877,8 +825,6 @@ bool openEMS::SetupProcessing()
 			}
 		}
 	}
-
-	return true;
 }
 
 bool openEMS::SetupMaterialStorages()
@@ -910,7 +856,7 @@ void openEMS::SetupCylinderMultiGrid(std::string val)
 	m_CC_MultiGrid = SplitString2Double(val,',');
 }
 
-bool openEMS::SetupOperator()
+void openEMS::SetupOperator()
 {
 	// what defaults to AvailableThreads() (GPU operator build, field dumps, SAR, nf2ff) honours numThreads
 	SetThreadLimit(m_engine_numThreads);
@@ -939,20 +885,9 @@ bool openEMS::SetupOperator()
 	GPU_Backend* gpu_backend = NULL;
 	if (gpu)
 	{
-		try
-		{
-			gpu_backend = GPU_Backend::New(m_engine == EngineType_GPU_Reference ? "reference" : "auto");
-		}
-		catch (const std::exception& e)
-		{
-			cerr << "openEMS::SetupFDTD: Error: " << e.what() << endl;
-			return false;
-		}
+		gpu_backend = GPU_Backend::New(m_engine == EngineType_GPU_Reference ? "reference" : "auto");
 		if (gpu_backend==NULL)
-		{
-			cerr << "openEMS::SetupFDTD: Error: no GPU backend with a usable device is available for --engine=gpu" << endl;
-			return false;
-		}
+			throw std::runtime_error("no GPU backend with a usable device is available for --engine=gpu");
 	}
 
 	// one line for every mesh, ending in the engine type (bench.py looks for "(GPU)")
@@ -979,7 +914,6 @@ bool openEMS::SetupOperator()
 	FDTD_Op->SetEngineType(type);
 	if (gpu)
 		FDTD_Op->SetGPUBackend(gpu_backend);
-	return true;
 }
 
 void openEMS::Set_BC_Type(int idx, int type)
@@ -1235,8 +1169,8 @@ bool openEMS::Write2XML(TiXmlNode* rootNode)
 		}
 	}
 	if (this->m_maxTime>0)
-		fdtd.SetDoubleAttribute("MaxTime", this->m_maxTime);
-	fdtd.SetDoubleAttribute("endCriteria", this->endCrit);
+		fdtd.SetAttribute("MaxTime", Double2String(this->m_maxTime));
+	fdtd.SetAttribute("endCriteria", Double2String(this->endCrit));
 	fdtd.SetAttribute("OverSampling", this->m_OverSampling);
 	if (this->m_CellConstantMaterial)
 		fdtd.SetAttribute("CellConstantMaterial", this->m_CellConstantMaterial);
@@ -1249,32 +1183,32 @@ bool openEMS::Write2XML(TiXmlNode* rootNode)
 	switch (m_Exc->GetExciteType())
 	{
 	case Excitation::GaussianPulse:
-		exc.SetDoubleAttribute("f0", m_Exc->GetCenterFreq());
-		exc.SetDoubleAttribute("fc", m_Exc->GetCutOffFreq());
+		exc.SetAttribute("f0", Double2String(m_Exc->GetCenterFreq()));
+		exc.SetAttribute("fc", Double2String(m_Exc->GetCutOffFreq()));
 		if (m_Exc->GetGaussDCFree())
 			exc.SetAttribute("DCFree", 1);
 		break;
 	case Excitation::Sinusoidal:  // sinusoidal excite
-		exc.SetDoubleAttribute("f0", m_Exc->GetCenterFreq());
+		exc.SetAttribute("f0", Double2String(m_Exc->GetCenterFreq()));
 		break;
 	case Excitation::DiracPulse:
-		fdtd.SetDoubleAttribute("f_max", m_Exc->GetMaxFreq());
+		fdtd.SetAttribute("f_max", Double2String(m_Exc->GetMaxFreq()));
 		break;
 	case Excitation::Step:
-		fdtd.SetDoubleAttribute("f_max", m_Exc->GetMaxFreq());
+		fdtd.SetAttribute("f_max", Double2String(m_Exc->GetMaxFreq()));
 		break;
 	case Excitation::CustomExcite:
-		exc.SetDoubleAttribute("f0", m_Exc->GetCenterFreq());
-		fdtd.SetDoubleAttribute("f_max", m_Exc->GetMaxFreq());
+		exc.SetAttribute("f0", Double2String(m_Exc->GetCenterFreq()));
+		fdtd.SetAttribute("f_max", Double2String(m_Exc->GetMaxFreq()));
 		exc.SetAttribute("Function", m_Exc->GetCustomFunction());
 		break;
 	}
 
 	fdtd.SetAttribute("TimeStepMethod", m_TS_method);
 	if (m_TS>0)
-		fdtd.SetDoubleAttribute("TimeStep", m_TS);
+		fdtd.SetAttribute("TimeStep", Double2String(m_TS));
 	if (m_TS_fac<1)
-		fdtd.SetDoubleAttribute("TimeStepFactor", m_TS_fac);
+		fdtd.SetAttribute("TimeStepFactor", Double2String(m_TS_fac));
 	fdtd.InsertEndChild(exc);
 
 	TiXmlElement BC("BoundaryCond");
@@ -1290,7 +1224,7 @@ bool openEMS::Write2XML(TiXmlNode* rootNode)
 			BC.SetAttribute(bound_names[n], m_BC_type[n]);
 
 		if (m_Mur_v_ph[n]>0)
-			BC.SetAttribute("MUR_PhaseVelocity_" + bound_names[n], m_Mur_v_ph[n]);
+			BC.SetAttribute("MUR_PhaseVelocity_" + bound_names[n], Double2String(m_Mur_v_ph[n]));
 	}
 	fdtd.InsertEndChild(BC);
 
@@ -1383,15 +1317,7 @@ int openEMS::SetupFDTD()
 	RestoreSIGINT restoreSIGINT;
 
 	if (m_CSX==NULL)
-	{
-		cerr << "openEMS::SetupFDTD: Error: CSXCAD is not set!" << endl;
-		return 3;
-	}
-	if (m_CSX==NULL)
-	{
-		cerr << "openEMS::SetupFDTD: Error: CSXCAD is not set!" << endl;
-		return 3;
-	}
+		throw std::runtime_error("no geometry (CSXCAD structure) is set");
 	std::string ec = m_CSX->Update();
 	if (!ec.empty())
 		cerr << ec << endl;
@@ -1409,10 +1335,7 @@ int openEMS::SetupFDTD()
 		m_CSX->Write2XML("debugCSX.xml");
 
 	//*************** setup operator ************//
-	if (SetupOperator()==false)
-	{
-		return 2;
-	}
+	SetupOperator();
 
 	// default material averaging is quarter cell averaging
 	FDTD_Op->SetQuarterCellMaterialAvg();
@@ -1426,23 +1349,17 @@ int openEMS::SetupFDTD()
 	FDTD_Op->SetSeamlessMetal(m_SeamlessMetal);
 
 	if (m_Exc==NULL)
-	{
-		cerr << "openEMS::SetupFDTD: Error, excitation is not defined! Abort!" << endl;
-		return 3;
-	}
+		throw std::runtime_error("no excitation signal is set");
 
 	FDTD_Op->SetExcitationSignal(m_Exc);
 	FDTD_Op->AddExtension(new Operator_Ext_Excitation(FDTD_Op));
 	if (!CylinderCoords)
 		FDTD_Op->AddExtension(new Operator_Ext_TFSF(FDTD_Op));
 
-	if (FDTD_Op->SetGeometryCSX(m_CSX)==false)
-	{
-		return(2);
-	}
+	FDTD_Op->SetGeometryCSX(m_CSX);
 	// before the build, which can take long on a mesh too large by mistake
-	if (g_settings.GetMemoryCheck() && !CheckMemory())
-		return 2;
+	if (g_settings.GetMemoryCheck())
+		CheckMemory();
 
 	SetupBoundaryConditions();
 
@@ -1492,7 +1409,11 @@ int openEMS::SetupFDTD()
 	if (m_CSX->GetQtyPropertyType(CSProperties::DEBYEMATERIAL)>0)
 		FDTD_Op->AddExtension(new Operator_Ext_DebyeMaterial(FDTD_Op));
 	if (m_CSX->GetQtyPropertyType(CSProperties::CONDUCTINGSHEET)>0)
+	{
+		// in this order: the sheets leave out the edges of the solid conductors
+		FDTD_Op->AddExtension(new Operator_Ext_SurfaceImpedance(FDTD_Op, m_Exc->GetMaxFreq()));
 		FDTD_Op->AddExtension(new Operator_Ext_ConductingSheet(FDTD_Op, m_Exc->GetMaxFreq()));
+	}
 	if (m_CSX->GetQtyPropertyType(CSProperties::ABSORBING_BC)>0)
 		SetupAbsorbingSheets();
 
@@ -1518,12 +1439,8 @@ int openEMS::SetupFDTD()
 	FDTD_Op->SetMaterialStoreFlags(2,false);
 	FDTD_Op->SetMaterialStoreFlags(3,false);
 
-	unsigned int maxTime_TS = (unsigned int)(m_maxTime/FDTD_Op->GetTimestep());
-	if ((m_maxTime>0) && (maxTime_TS<NrTS))
-		NrTS = maxTime_TS;
-
-	if (!m_Exc->buildExcitationSignal(NrTS))
-		return 2;
+	const unsigned int maxTS = GetMaxTimesteps();
+	m_Exc->buildExcitationSignal(maxTS);
 	// a resumed run keeps the files of the slices before: these are the same in every slice, and a probe
 	// named et or ht writes its lines into the same file
 	if (m_ResumeFile.empty())
@@ -1549,8 +1466,8 @@ int openEMS::SetupFDTD()
 	if (m_Exc->GetSignalPeriod()==0)
 	{
 		cout << "Excitation signal length is: " <<  m_Exc->GetLength() << " timesteps (" <<  m_Exc->GetLength()*FDTD_Op->GetTimestep() << "s)" << endl;
-		cout << "Max. number of timesteps: " << NrTS << " ( --> " << (double)NrTS/(double)(m_Exc->GetLength()) << " * Excitation signal length)" << endl;
-		if ( ((double)NrTS/(double)m_Exc->GetLength() < 3) && (m_Exc->GetExciteType()==0))
+		cout << "Max. number of timesteps: " << maxTS << " ( --> " << (double)maxTS/(double)(m_Exc->GetLength()) << " * Excitation signal length)" << endl;
+		if ( ((double)maxTS/(double)m_Exc->GetLength() < 3) && (m_Exc->GetExciteType()==0))
 			cerr << "openEMS::SetupFDTD: Warning, max. number of timesteps is smaller than three times the excitation. " << endl << \
 					"\tYou may want to choose a higher number of max. timesteps... " << endl;
 	}
@@ -1558,8 +1475,8 @@ int openEMS::SetupFDTD()
 	{
 		int p = m_Exc->GetSignalPeriodTS();
 		cout << "Excitation signal period is: " <<  p << " timesteps (" <<  m_Exc->GetSignalPeriod() << "s)" << endl;
-		cout << "Max. number of timesteps: " << NrTS << " ( --> " << (double)NrTS/(double)(m_Exc->GetLength()) << " * Excitation signal period)" << endl;
-		if (NrTS/p < 3)
+		cout << "Max. number of timesteps: " << maxTS << " ( --> " << (double)maxTS/(double)(m_Exc->GetLength()) << " * Excitation signal period)" << endl;
+		if (maxTS/p < 3)
 			cerr << "openEMS::SetupFDTD: Warning, max. number of timesteps is smaller than three times the excitation signal period. " << endl << \
 					"\tYou may want to choose a higher number of max. timesteps... " << endl;
 	}
@@ -1578,8 +1495,7 @@ int openEMS::SetupFDTD()
 	catch (const std::exception& e)
 	{
 		// e.g. the GPU engine without a device: do not run something else instead
-		cerr << "openEMS::SetupFDTD: Error: creating the FDTD engine failed: " << e.what() << endl;
-		return 4;
+		throw std::runtime_error(string("creating the FDTD engine failed: ") + e.what());
 	}
 
 	if (Op_Ext_SSD)
@@ -1589,10 +1505,7 @@ int openEMS::SetupFDTD()
 	}
 
 	//setup all processing classes
-	if (SetupProcessing()==false)
-	{
-		return 2;
-	}
+	SetupProcessing();
 
 	// Cleanup all unused material storages...
 	FDTD_Op->CleanupMaterialStorage();
@@ -1715,7 +1628,7 @@ std::string openEMS::StateHeader()
 		}
 	}
 	h << "\nmesh " << std::hex << mesh << std::dec << "\n";
-	h << "timestep " << FDTD_Op->GetTimestep() << " of " << NrTS << "\n";
+	h << "timestep " << FDTD_Op->GetTimestep() << " of " << GetMaxTimesteps() << "\n";
 	h << "excitation " << FDTD_Op->GetExcitationSignal()->GetLength() << "\n";
 	h << "processings " << PA->GetNumberOfProcessings();
 	for (size_t n=0; n<PA->GetNumberOfProcessings(); ++n)
@@ -1860,17 +1773,18 @@ void openEMS::RunFDTD()
 	//*************** simulate ************//
 
 	PA->PreProcess();
+	const unsigned int maxTS = GetMaxTimesteps();
 	timeval loopStart;
 	gettimeofday(&loopStart,NULL);
 	// a resumed run's timestep was processed by the slice before
 	int step = resuming ? PA->NextInterval() : PA->Process();
-	if ((step<0) || (step>(int)(NrTS - FDTD_Eng->GetNumberOfTimesteps()))) step=NrTS - FDTD_Eng->GetNumberOfTimesteps();
+	if ((step<0) || (step>(int)(maxTS - FDTD_Eng->GetNumberOfTimesteps()))) step=maxTS - FDTD_Eng->GetNumberOfTimesteps();
 	bool aborted = false;
 	bool progressed = false;   // this slice ran a batch: --max-seconds stops it only after one, so every slice makes progress
 	bool report = resuming;    // a resumed slice reports (and checks the end criteria) after its first batch, not 4 s later
 	std::string stopped;   // why the run stops early to be resumed, if it does
 	// an energy that is not finite any more ends the loop, too: the fields overflowed
-	while ((FDTD_Eng->GetNumberOfTimesteps()<NrTS) && (change>endCrit) && std::isfinite(currE)
+	while ((FDTD_Eng->GetNumberOfTimesteps()<maxTS) && (change>endCrit) && std::isfinite(currE)
 	       && !(aborted = CheckAbortCond()))
 	{
 		currTS = FDTD_Eng->GetNumberOfTimesteps();
@@ -1910,7 +1824,7 @@ void openEMS::RunFDTD()
 		}
 
 		currTS = FDTD_Eng->GetNumberOfTimesteps();
-		if ((step<0) || (step>(int)(NrTS - currTS))) step=NrTS - currTS;
+		if ((step<0) || (step>(int)(maxTS - currTS))) step=maxTS - currTS;
 
 		gettimeofday(&currTime,NULL);
 
