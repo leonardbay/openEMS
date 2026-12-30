@@ -17,18 +17,21 @@
 #
 
 import os
+import inspect
 import re
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import h5py
 import numpy as np
 
 from CSXCAD import ContinuousStructure
 from CSXCAD.CSProperties import ABCtype, CSPropDebyeMaterial, CSPropLorentzMaterial
+from openEMS import ports
 from openEMS.openEMS import openEMS
 from openEMS.physical_constants import C0, EPS0
 
@@ -93,8 +96,28 @@ class Test_Constructor(unittest.TestCase):
         self.assertIsNotNone(fdtd)
 
     def test_unknown_kwarg_raises(self):
-        with self.assertRaises(AssertionError):
+        with self.assertRaises(TypeError):
             openEMS(UnknownOption=42)
+
+    def test_subclass_settings(self):
+        """A subclass gets its settings, without passing them on to __init__()."""
+        class Simulation(openEMS):
+            def __init__(self, **kw):
+                super().__init__()
+        FDTD = Simulation(NrTS=1234, EndCriteria=1e-3)
+        FDTD.SetGaussExcite(1e9, 1e9)
+        FDTD.SetCSX(ContinuousStructure())
+        with tempfile.TemporaryDirectory() as path:
+            fn = os.path.join(path, 'setup.xml')
+            self.assertTrue(FDTD.Write2XML(fn))
+            with open(fn) as f:
+                xml = f.read()
+        self.assertIn('NumberOfTimesteps="1234"', xml)
+        self.assertIn('endCriteria="0.001', xml)
+
+    def test_positional_argument_raises(self):
+        with self.assertRaises(TypeError):
+            openEMS(1000)
 
     def test_multiple_kwargs(self):
         fdtd = openEMS(NrTS=5e4, EndCriteria=1e-5, TimeStepFactor=0.95)
@@ -130,6 +153,32 @@ class Test_MultiGrid(unittest.TestCase):
     def test_empty_raises(self):
         with self.assertRaises(Exception):
             self.fdtd.SetMultiGrid([])
+
+    def test_debye_in_pml(self):
+        # the outer grid is built twice, as the inner one allows a longer timestep: the pole of 4 ps
+        # is long enough only for the second one. The run ends with an error if the fields overflow
+        fdtd = openEMS(NrTS=300, EndCriteria=0, CoordSystem=1, MultiGrid=[7.5])
+        fdtd.SetGaussExcite(5e9, 5e9)
+        fdtd.SetBoundaryCond(['PEC']*4 + ['PML_8']*2)
+        csx = ContinuousStructure(CoordSystem=1)
+        fdtd.SetCSX(csx)
+        grid, alpha = csx.GetGrid(), np.linspace(0, 2*np.pi, 33)
+        grid.SetDeltaUnit(1e-3)
+        grid.SetLines('x', [4, 5, 6, 7, 8, 8.4, 8.8, 9.2, 9.6, 10, 10.4, 10.8])
+        grid.SetLines('y', alpha)
+        grid.SetLines('z', np.arange(21))
+        for name, poles, a in (('one', [4e-12], [3, 9]), ('two', [4e-12, 50e-12], [12, 16])):
+            mat = CSPropDebyeMaterial(csx.GetParameterSet(), order=len(poles), epsilon=4)
+            mat.SetName(name)
+            csx.AddProperty(mat)
+            for o, tau in enumerate(poles):
+                mat.SetDispersiveMaterialProperty(o, eps_delta=400, eps_relax=tau)
+            mat.AddBox([8.4, alpha[a[0]], 3], [10, alpha[a[1]], 9])
+        csx.AddExcitation('ex', 0, [0, 0, 1]).AddBox([9.2, alpha[6], 9], [9.2, alpha[6], 11])
+        cwd = os.getcwd()
+        with tempfile.TemporaryDirectory() as tmp:
+            fdtd.Run(os.path.join(tmp, 'sim'), verbose=0)
+            os.chdir(cwd)     # Run() changed into the folder that is deleted here
 
 
 class Test_BoundaryConditions(unittest.TestCase):
@@ -174,6 +223,71 @@ class Test_BoundaryConditions(unittest.TestCase):
                 self.fdtd.SetBoundaryCond(['PEC', 'PEC', bc, 'PEC', 'PEC', 'PEC'])
 
 
+class Test_ExcitationMaxFreq(unittest.TestCase):
+    def test_fmax_is_kept(self):
+        # the maximum frequency given with a signal is still there after the setup,
+        # e.g. for a second run, and in the written file
+        cwd = os.getcwd()
+        for name, args, fmax in (('SetCustomExcite', ('sin(2*pi*1e9*t)', 1e9, 3e9), 3e9),
+                                 ('SetDiracExcite', (2e9,), 2e9),
+                                 ('SetStepExcite', (2e9,), 2e9)):
+            with self.subTest(name), tempfile.TemporaryDirectory() as sim_path:
+                FDTD = openEMS(NrTS=100)    # a custom signal is tabulated for all timesteps
+                getattr(FDTD, name)(*args)
+                CSX = ContinuousStructure()    # deleted with its openEMS
+                for direction in 'xyz':
+                    CSX.GetGrid().SetLines(direction, np.arange(0, 0.05, 0.005))
+                FDTD.SetCSX(CSX)
+                FDTD.Run(sim_path, setup_only=True, verbose=0)
+                os.chdir(cwd)
+                fn = os.path.join(sim_path, 'setup.xml')
+                self.assertTrue(FDTD.Write2XML(fn))
+                with open(fn) as f:
+                    f_max = re.search(r'f_max="([^"]+)"', f.read()).group(1)
+                self.assertEqual(float(f_max), fmax)
+
+
+class Test_InvalidSettings(unittest.TestCase):
+    def test_solver_settings(self):
+        # these were ignored, or ended the interpreter in Run()
+        fdtd = openEMS()
+        for setter, value in (('SetOverSampling', 0), ('SetSinusExcite', 0), ('SetTimeStepFactor', 2),
+                              ('SetTimeStepFactor', 0), ('SetTimeStepMethod', 7), ('SetEndCriteria', -40),
+                              ('SetMaxTime', -1e-9), ('SetTimeStep', -1e-12)):
+            with self.subTest(setter, value=value), self.assertRaisesRegex(ValueError, setter):
+                getattr(fdtd, setter)(value)
+        self.assertEqual(repr(fdtd), 'openEMS()')
+
+    def test_far_field(self):
+        fdtd = openEMS()
+        fdtd.SetCSX(_make_csx_with_grid())
+        for name, value in (('over_sampling', 0), ('mirror', [0, 0, 0, 0, 3, 0])):
+            with self.subTest(name), self.assertRaisesRegex(ValueError, name):
+                fdtd.CreateNF2FFBox(start=[0, 0, 0], stop=[1, 1, 1], **{name: value})
+        box = fdtd.CreateNF2FFBox(start=[0, 0, 0], stop=[1, 1, 1])
+        with self.assertRaisesRegex(ValueError, 'center'):
+            box.CalcNF2FF('.', 1e9, 0, 0, center=[0, 0])
+
+
+class Test_Repr(unittest.TestCase):
+    def test_settings_are_those_in_use(self):
+        self.assertEqual(repr(openEMS()), 'openEMS()')
+        FDTD = openEMS(NrTS=100, TimeStepFactor=0.5)
+        FDTD.SetBoundaryCond(['PEC', 'PMC', 'MUR', 'PML_8', 'PML_12', 'PEC'])
+        FDTD.SetSinusExcite(1e9)
+        FDTD.SetCSX(ContinuousStructure())
+        text = ("openEMS(NrTS=100, TimeStepFactor=0.5, BC=['PEC', 'PMC', 'MUR', 'PML_8', 'PML_12', 'PEC'], "
+                "excite=Sine(f0=1e+09))")
+        self.assertEqual(repr(FDTD), text)
+        # a file sets them without a call from here
+        with tempfile.TemporaryDirectory() as tmp:
+            fn = os.path.join(tmp, 'setup.xml')
+            FDTD.Write2XML(fn)
+            read = openEMS()
+            read.ReadFromXML(fn)
+        self.assertEqual(repr(read), text)
+
+
 class Test_LibraryArguments(unittest.TestCase):
     def test_false_option_does_not_hide_the_following_ones(self):
         # an option that is switched off must not end the option list: what
@@ -183,7 +297,7 @@ class Test_LibraryArguments(unittest.TestCase):
 
     def test_no_abbreviated_option(self):
         # the documented names are complete, and a part of one is a typo, not the option
-        names = re.findall(r'^ *\* (\w+) \(', openEMS.Run.__doc__, re.M)
+        names = [n for n, p in inspect.signature(openEMS.Run).parameters.items() if p.kind == p.KEYWORD_ONLY]
         self.assertIn('verbose', names)
         for name in names:
             openEMS()._SetLibraryArguments({name: {'engine': 'fastest', 'verbose': 0, 'checkpoint': 'state.oems', 'resume': 'state.oems'}.get(name, 1)})
@@ -443,6 +557,60 @@ class Test_AddLumpedPort(unittest.TestCase):
         self.assertGreaterEqual(n_lines_after, n_lines_before)
 
 
+class Test_AddEdges2Grid(unittest.TestCase):
+    def test_unknown_directions(self):
+        fdtd = openEMS()
+        fdtd.SetCSX(_make_csx_with_grid())
+        for call in (lambda: fdtd.AddEdges2Grid('XY'),
+                     lambda: fdtd.AddLumpedPort(1, 50, [0, 0, 0], [0, 0, 1], 'z', edges2grid='XY')):
+            with self.assertRaisesRegex(ValueError, "directions must be .*got 'XY'"):
+                call()
+
+    def test_tuples(self):
+        fdtd = openEMS()
+        csx = ContinuousStructure()
+        fdtd.SetCSX(csx)
+        metal = csx.AddMetal('m')
+        box = metal.AddBox([1, 0, 0], [2, 0, 0])
+        for name, value in (('primitives', (box,)), ('properties', (metal,))):
+            with self.subTest(name):
+                csx.GetGrid().ClearLines('x')
+                fdtd.AddEdges2Grid('x', **{name: value})
+                self.assertEqual(csx.GetGrid().GetLines('x').tolist(), [1, 2])
+
+
+class Test_AddPort_Arguments(unittest.TestCase):
+    """Each Add...Port() names the keyword arguments of its port and passes them on."""
+
+    PORTS = {'AddLumpedPort': 'LumpedPort', 'AddCurvePort': 'CurvePort',
+             'AddWaveGuidePort': 'WaveguidePort', 'AddRectWaveGuidePort': 'RectWGPort',
+             'AddCircWaveGuidePort': 'CircWGPort', 'AddCoaxialPort': 'CoaxialPort',
+             'AddMSLPort': 'MSLPort', 'AddStripLinePort': 'StripLinePort', 'AddCPWPort': 'CPWPort'}
+
+    def test_forwarded(self):
+        fdtd = openEMS()
+        fdtd.SetCSX(_make_csx_with_grid())
+        for method, cls in self.PORTS.items():
+            with self.subTest(method=method):
+                params = inspect.signature(getattr(fdtd, method)).parameters.values()
+                required = [None for p in params if p.default is p.empty and p.kind != p.KEYWORD_ONLY]
+                named = {p.name: object() for p in params
+                         if p.kind == p.KEYWORD_ONLY and p.name != 'edges2grid'}
+                port_params = inspect.signature(getattr(ports, cls)).parameters.values()
+                missing = {p.name for p in port_params if p.kind == p.KEYWORD_ONLY} - set(named)
+                self.assertEqual(missing - {'U_filenames', 'I_filenames'}, set())
+                with mock.patch.object(ports, cls) as port:
+                    getattr(fdtd, method)(*required, **named)
+                for name, value in named.items():
+                    self.assertIs(port.call_args[1][name], value, name)
+
+    def test_misspelled_raises(self):
+        fdtd = openEMS()
+        fdtd.SetCSX(_make_csx_with_grid())
+        with self.assertRaises(TypeError):
+            fdtd.AddLumpedPort(1, 50, [0, 0, -1], [0, 0, 1], 'z', priorty=5)
+
+
 class Test_Run(unittest.TestCase):
     # Run() changes into sim_path, so every test starts and ends in a known directory
     def setUp(self):
@@ -464,6 +632,10 @@ class Test_Run(unittest.TestCase):
     def test_relative_sim_path(self):
         self.fdtd.Run('sim', setup_only=True, verbose=0)
         self.assertInDir(os.path.join(self.tmp.name, 'sim'))
+
+    def test_sim_path_with_missing_parents(self):
+        self.fdtd.Run(os.path.join('a', 'b'), setup_only=True, verbose=0)
+        self.assertInDir(os.path.join(self.tmp.name, 'a', 'b'))
 
     def test_sim_path_through_symlink(self):
         os.mkdir('real')
@@ -1034,6 +1206,67 @@ class Test_GPUPlugins(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             out = _run_gpu_engine(tmp, {'gpu_device': 99}, os.environ)
         self.assertIn('--gpu-device=99, but there', out.stderr)
+
+
+class Test_DebyePML(unittest.TestCase):
+    P8 = ['PML_8']*2
+
+    # a model in mm, filled by the bodies (poles as (eps_delta, eps_relax), conductivity, box) and
+    # driven along the edges from start to stop; returns the field of each probe
+    def run_model(self, bc, lines, steps, bodies, start, stop, probes):
+        fdtd = openEMS(NrTS=steps, EndCriteria=0)
+        fdtd.SetGaussExcite(5e9, 5e9)
+        fdtd.SetBoundaryCond(bc)
+        csx = ContinuousStructure()
+        fdtd.SetCSX(csx)
+        grid = csx.GetGrid()
+        grid.SetDeltaUnit(1e-3)
+        for d, l in zip('xyz', lines):
+            grid.SetLines(d, l)
+        for k, (eps, poles, kappa, box) in enumerate(bodies):
+            if poles:
+                mat = CSPropDebyeMaterial(csx.GetParameterSet(), order=len(poles))
+                csx.AddProperty(mat)
+            else:
+                mat = csx.AddMaterial('plain')
+            mat.SetName('body%d' % k)
+            mat.SetMaterialProperty(epsilon=eps, kappa=kappa)
+            for o, (delta, tau) in enumerate(poles):
+                mat.SetDispersiveMaterialProperty(o, eps_delta=delta, eps_relax=tau)
+            mat.AddBox(*box)
+        csx.AddExcitation('ex', 0, [float(a != b) for a, b in zip(start, stop)]).AddBox(start, stop)
+        for k, point in enumerate(probes):
+            csx.AddProbe('et%d' % k, p_type=2).AddPoint(point)
+        cwd = os.getcwd()
+        with tempfile.TemporaryDirectory() as tmp:
+            fdtd.Run(os.path.join(tmp, 'sim'), verbose=0)
+            fields = [np.loadtxt('et%d' % k, comments='%') for k in range(len(probes))]
+            os.chdir(cwd)
+        return fields
+
+    def test_metal_in_a_pml(self):
+        # a pole changes the field at a good conductor by 0.4 %, also in a PML, which leaves these
+        # voltages out
+        for n in range(3):
+            turn = lambda v: v[n:] + v[:n]
+            field, other = [self.run_model(
+                sum(turn([['PEC']*2]*2 + [self.P8]), []), turn([list(range(9))]*2 + [list(range(21))]),
+                400, [(4, poles, 2500, (turn([0, 3, 0]), turn([8, 4, 20])))],
+                turn([4, 6, 10]), turn([4, 6, 11]), [turn([4, 4, 14])])[0][:, 1:]
+                for poles in ([(40, 50e-12)], [])]
+            largest = np.abs(other).max(axis=0)
+            np.testing.assert_allclose(field/largest, other/largest, atol=0.01)
+
+    def test_overlapping_pmls(self):
+        # a material that fills PMLs along x and y, driven in the middle: the field is the same at
+        # mirrored points, also where the PMLs overlap
+        xy = list(range(23))
+        fields = self.run_model(self.P8*2 + ['PEC']*2, [xy, xy, list(range(4))], 300,
+                                [(1.2, [(15, 50e-12)], 0, ([0, 0, 0], [22, 22, 3]))],
+                                [11, 11, 1], [11, 11, 2], [[4, 4, 1.5], [18, 4, 1.5], [4, 18, 1.5]])
+        for field in fields[1:]:
+            np.testing.assert_allclose(field[:, 3], fields[0][:, 3],
+                                       atol=1e-5*np.abs(fields[0][:, 3]).max())
 
 
 if __name__ == '__main__':

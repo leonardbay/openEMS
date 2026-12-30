@@ -19,23 +19,70 @@ from __future__ import absolute_import
 
 import os
 import numpy as np
+
+from typing import TYPE_CHECKING, Optional, Sequence, Union
+
+from CSXCAD import ContinuousStructure
+from CSXCAD.CSProperties import CSPropDumpBox
+
+if TYPE_CHECKING:
+    from openEMS._types import (Angles, ComplexArray, FaceMirror, FaceSwitches, FloatArray,
+                                Frequencies, Lines, PathLike, Vec3)
 import h5py
 from openEMS import _nf2ff
 from openEMS import utilities
+from openEMS.utilities import _format
 
 class nf2ff:
     """
-    Create an nf2ff recording box. The nf2ff can either record in time-domain
-    or frequency-domain. Further more certain directions and boundary condition
-    mirroring can be enabled/disabled.
+    The recording of the fields on a box from which the far field is calculated.
+    Create it with :meth:`openEMS.openEMS.CreateNF2FFBox`, before the
+    simulation; the parameters are described there.
 
-    :param name: str -- Name for this recording box.
-    :param start/stop: (3,) array -- Box start/stop coordinates.
-    :param directions: (6,) bool array -- Enable/Disables directions.
-    :param mirror: (6,) int array -- 0 (Off), 1 (PEC) or 2 (PMC) boundary mirroring
-    :param frequency: array like -- List of frequencies (FD-domain recording)
+    Parameters
+    ----------
+    CSX : CSXCAD.ContinuousStructure
+        The structure the field dumps are added to.
+    name : str
+        Name of the recording and of its files.
+    start, stop : sequence of 3 floats
+        Corners of the box, in drawing units.
+    directions : sequence of 6 bool, optional
+        Faces to record: xmin, xmax, ymin, ymax, zmin, zmax.
+    mirror : sequence of 6 int, optional
+        Mirroring at these faces: 0 none, 1 PEC, 2 PMC.
+    frequency : float or sequence of float, optional
+        Record at these frequencies in Hz only.
+    sub_sampling : sequence of 3 int, optional
+        Record every n-th mesh line per direction.
+    opt_resolution : sequence of 3 floats, optional
+        Resolution of the recording per direction, in drawing units.
+    over_sampling : int, optional
+        Multiple of the Nyquist rate for this recording. In time domain it
+        replaces the `OverSampling` of the solver (default 4), also with less;
+        with `frequency` it can only raise the rate.
     """
-    def __init__(self, CSX, name, start, stop, **kw):
+    CSX: ContinuousStructure
+    name: str
+    start: 'Vec3'
+    stop: 'Vec3'
+    directions: 'FaceSwitches'
+    mirror: 'FaceMirror'
+    freq: 'Optional[Lines]'         # Hz, of the recording or the last CalcNF2FF()
+    theta: 'Optional[Lines]'        # degrees, of the last CalcNF2FF()
+    phi: 'Optional[Lines]'          # degrees, of the last CalcNF2FF()
+    center: 'Optional[Vec3]'        # m, of the last CalcNF2FF()
+    dump_type: int
+    dump_mode: int
+    e_file: str
+    h_file: str
+    e_dump: CSPropDumpBox
+    h_dump: CSPropDumpBox
+
+    def __init__(self, CSX: ContinuousStructure, name: str, start: 'Vec3', stop: 'Vec3', *,
+                 directions: 'FaceSwitches | None'=None, mirror: 'FaceMirror | None'=None,
+                 frequency: 'Frequencies | None'=None, sub_sampling: Optional[Sequence[int]]=None,
+                 opt_resolution: 'Vec3 | None'=None, over_sampling: Optional[int]=None) -> None:
         self.CSX   = CSX
         self.name  = name
         self.start = start
@@ -47,24 +94,27 @@ class nf2ff:
         self.center = None
 
         self.directions = [True]*6 # all directions by default
-        if 'directions' in kw:
-            self.directions = kw['directions']
-            del kw['directions']
-            assert len(self.directions)==6
+        if directions is not None:
+            self.directions = directions
+            if len(self.directions)!=6:
+                raise ValueError('nf2ff: directions needs 6 entries (xmin, xmax, ymin, ymax, zmin, zmax), got {!r}'.format(directions))
 
         self.mirror = [0]*6
-        if 'mirror' in kw:
-            self.mirror = kw['mirror']
-            del kw['mirror']
-            assert len(self.mirror)==6
+        if mirror is not None:
+            self.mirror = mirror
+            if len(self.mirror)!=6:
+                raise ValueError('nf2ff: mirror needs 6 entries (xmin, xmax, ymin, ymax, zmin, zmax), got {!r}'.format(mirror))
+            if any(m not in (0, 1, 2) for m in self.mirror):
+                raise ValueError('nf2ff: mirror entries must be 0 (none), 1 (PEC) or 2 (PMC), got {!r}'.format(mirror))
+        if over_sampling is not None and not over_sampling >= 1:
+            raise ValueError('nf2ff: over_sampling must be at least 1, got {!r}'.format(over_sampling))
 
         self.dump_type = 0  # default Et/Ht
         self.dump_mode = 1  # default cell interpolated
 
-        self.freq = None   # broadband recording by default
-        if 'frequency' in kw:
-            self.freq = kw['frequency']
-            del kw['frequency']
+        self.freq = frequency   # None: broadband recording
+        self._recorded_freq = None if frequency is None else np.atleast_1d(frequency)
+        if self.freq is not None:
             self.dump_type = 10  # Ef/Hf
 
             if np.isscalar(self.freq):
@@ -73,8 +123,12 @@ class nf2ff:
         self.e_file = '{}_E'.format(self.name)
         self.h_file = '{}_H'.format(self.name)
 
-        self.e_dump = CSX.AddDump(self.e_file, dump_type=self.dump_type  , dump_mode=self.dump_mode, file_type=1, **kw)
-        self.h_dump = CSX.AddDump(self.h_file, dump_type=self.dump_type+1, dump_mode=self.dump_mode, file_type=1, **kw)
+        self.e_dump = CSX.AddDump(self.e_file, dump_type=self.dump_type, dump_mode=self.dump_mode, file_type=1,
+                                  sub_sampling=sub_sampling, opt_resolution=opt_resolution,
+                                  over_sampling=over_sampling)
+        self.h_dump = CSX.AddDump(self.h_file, dump_type=self.dump_type+1, dump_mode=self.dump_mode, file_type=1,
+                                  sub_sampling=sub_sampling, opt_resolution=opt_resolution,
+                                  over_sampling=over_sampling)
         if self.freq is not None:
             self.e_dump.SetFrequency(self.freq)
             self.h_dump.SetFrequency(self.freq)
@@ -95,23 +149,69 @@ class nf2ff:
                 self.e_dump.AddBox(l_start, l_stop)
                 self.h_dump.AddBox(l_start, l_stop)
 
-    def CalcNF2FF(self, sim_path, freq, theta, phi, radius=1, center=[0,0,0], outfile=None, read_cached=True, verbose=0):
-        """ CalcNF2FF(sim_path, freq, theta, phi, center=[0,0,0], outfile=None, read_cached=True, verbose=0):
+    def __repr__(self) -> str:
+        args = [repr(self.name), 'start={}'.format(_format(self.start)), 'stop={}'.format(_format(self.stop))]
+        if not all(self.directions):
+            args.append('directions={}'.format(_format([bool(d) for d in self.directions])))
+        if any(self.mirror):
+            args.append('mirror={}'.format(_format(self.mirror)))
+        if self._recorded_freq is not None:
+            args.append('frequency={}'.format(_format(self._recorded_freq)))
+        return 'nf2ff({})'.format(', '.join(args))
 
-        Calculate the far-field after the simulation is done.
-
-        :param sim_path: str -- Simulation path
-        :param freq: array like -- list of frequency for transformation
-        :param theta/phi: array like -- Theta/Phi angles to calculate the far-field
-        :param radius: float -- Radius to calculate the far-field (default is 1m)
-        :param center: (3,) array -- phase center, must be inside the recording box
-        :param outfile: str -- File to save results in. (defaults to recording name)
-        :param read_cached: bool -- use the result stored in the file, if it is the requested one and the
-            recorded fields are still the same files (default on). Otherwise it is calculated and stored again.
-        :param verbose: int -- set verbose level (default 0)
-
-        :returns: nf2ff_results class instance
+    def CalcNF2FF(self, sim_path: 'PathLike', freq: 'Frequencies', theta: 'Angles', phi: 'Angles',
+                  radius: float=1, center: 'Vec3'=[0,0,0], outfile: Optional[str]=None,
+                  read_cached: Union[bool, int]=True, verbose: int=0) -> 'nf2ff_results':
         """
+        Calculate the far field from the recorded fields, after the simulation.
+
+        Parameters
+        ----------
+        sim_path : str
+            Simulation directory with the recordings.
+        freq : float or sequence of float
+            Frequencies in Hz.
+        theta : float or sequence of float
+            Polar angles in degrees, measured from +z.
+        phi : float or sequence of float
+            Azimuth angles in degrees, measured from +x.
+        radius : float, optional
+            Distance in m at which the fields are given, default 1.
+        center : sequence of 3 floats, optional
+            Phase center in m (not drawing units), inside the recording box, default
+            the origin. On a cylindrical mesh (r, alpha, z), alpha in radians.
+        outfile : str, optional
+            Result file in `sim_path`, default ``<name>.h5``.
+        read_cached : bool, optional
+            Return the result in the file if it is the requested one and the recorded
+            fields are still the same, default True.
+        verbose : int, optional
+            Verbosity, default 0.
+
+        Returns
+        -------
+        nf2ff_results
+            The far field. Its angles are in radians.
+
+        Raises
+        ------
+        FileNotFoundError
+            If the fields are not recorded in `sim_path`.
+
+        Examples
+        --------
+        A cut through the E-plane, with `nf2ff` from
+        :meth:`openEMS.openEMS.CreateNF2FFBox`:
+
+        .. code-block:: python
+
+            theta = np.arange(-180, 181, 2)                      # degrees
+            result = nf2ff.CalcNF2FF(sim_path, 2.4e9, theta, phi=0)
+            D_dBi = 10*np.log10(result.Dmax[0])                  # at the 1st frequency
+            pattern = result.E_norm[0][:, 0]                     # over theta, at phi=0
+        """
+        if np.shape(center) != (3,):
+            raise ValueError('CalcNF2FF: center needs 3 coordinates, got {!r}'.format(center))
         if np.isscalar(freq):
             freq = [freq]
         self.freq  = freq
@@ -188,30 +288,70 @@ class nf2ff:
 
 class nf2ff_results:
     """
-    nf2ff result class containing all results obtained by the nf2ff calculation.
-    Usueally returned from nf2ff.CalcNF2FF
+    A far field, as returned by :meth:`nf2ff.CalcNF2FF`, or read from its file.
 
-    Available attributes:
+    Parameters
+    ----------
+    fn : str
+        Result file of CalcNF2FF.
 
-    * `fn`   : file name
-    * `theta`: theta angles
-    * `phi`  : phi angles
-    * `r`    : radius
-    * `freq` : frequencies
-    * `center`: phase center, None in a file not written by CalcNF2FF
-    * `mirror`: boundary mirroring, None in a file not written by CalcNF2FF
-    * `recorded`: `data_id` of each file with recorded fields, None in a file of openEMS v0.37 or older
-    * `Dmax` : directivity over frequency
-    * `Prad` : total radiated power over frequency
-
-    * `E_theta` : theta component of electric field over frequency/theta/phi
-    * `E_phi`   : phi   component of electric field over frequency/theta/phi
-    * `E_norm`  : abs   component of electric field over frequency/theta/phi
-    * `E_cprh`  : theta component of electric field over frequency/theta/phi
-    * `E_cplh`  : theta component of electric field over frequency/theta/phi
-    * `P_rad`   : radiated power (S) over frequency/theta/phi
+    Attributes
+    ----------
+    freq : array
+        Frequencies in Hz.
+    theta, phi : array
+        Angles in **radians** (CalcNF2FF takes degrees).
+    r : array
+        Distance in m at which the fields are given.
+    Dmax : array
+        Maximum directivity per frequency, as a ratio (``10*log10`` for dBi).
+    Prad : array
+        Radiated power per frequency, in W for a periodic signal. For a pulse the
+        fields and powers are Fourier transforms, as the port values are: compare
+        them with each other, e.g. ``Prad/port.P_acc``.
+    E_theta, E_phi : list of array
+        Per frequency: the complex field components in V/m, over (theta, phi).
+    E_norm : list of array
+        Per frequency: the magnitude of the field, over (theta, phi).
+    E_cprh, E_cplh : list of array
+        Per frequency: the right and left hand circular components, over
+        (theta, phi).
+    P_rad : list of array
+        Per frequency: the radiated power density in W/m^2, over (theta, phi).
+    center : array or None
+        Phase center in m, None in a file not written by CalcNF2FF.
+    mirror : array or None
+        Mirroring at the six faces, None in a file not written by CalcNF2FF.
+    recorded : sequence of bytes or None
+        The ``data_id`` of each file with recorded fields, None in a file of openEMS
+        v0.37 or older.
+    fn : str
+        The file.
     """
-    def __init__(self, fn):
+    fn: 'PathLike'
+    theta: 'FloatArray'
+    phi: 'FloatArray'
+    r: 'FloatArray'
+    freq: 'FloatArray'
+    Dmax: 'FloatArray'
+    Prad: 'FloatArray'
+    center: 'Optional[FloatArray]'
+    mirror: 'Optional[FloatArray]'
+    recorded: Optional[Sequence[bytes]]
+    E_theta: 'list[ComplexArray]'
+    E_phi: 'list[ComplexArray]'
+    E_norm: 'list[FloatArray]'
+    E_cprh: 'list[ComplexArray]'
+    E_cplh: 'list[ComplexArray]'
+    P_rad: 'list[FloatArray]'
+
+    def __repr__(self) -> str:
+        r = np.ravel(self.r)
+        return 'nf2ff_results(freq={}, theta={}, phi={}, r={}, Dmax=[{}])'.format(
+            _format(np.ravel(self.freq)), len(self.theta), len(self.phi), _format(r[0] if len(r)==1 else r),
+            ', '.join('{:.3g}'.format(d) for d in np.ravel(self.Dmax)))
+
+    def __init__(self, fn: 'PathLike') -> None:
         self.fn  = fn
         with h5py.File(fn, 'r') as h5_file:
             mesh_grp = h5_file['Mesh']

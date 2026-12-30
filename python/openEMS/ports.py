@@ -18,11 +18,22 @@
 from __future__ import absolute_import
 
 import os
+import warnings
 import numpy as np
+
+from typing import TYPE_CHECKING, Optional, Sequence, List, Union
+
+from CSXCAD import ContinuousStructure
+from CSXCAD.CSProperties import CSProperties
+
+if TYPE_CHECKING:
+    from openEMS._types import (ComplexArray, Direction, FloatArray, Frequencies, Impedance,
+                                ModeFunction, PathLike, SignalType, Vec3)
 from CSXCAD.Utilities import CheckNyDir
 from CSXCAD.CSRectGrid import CoordinateSystem
 from CSXCAD.CSProperties import CSPropProbeBox, CSPropDumpBox
 from openEMS import utilities
+from openEMS.utilities import _format
 
 from openEMS.physical_constants import *
 
@@ -50,7 +61,29 @@ def _load_ui_file(filepath):
 
 
 class UI_data:
-    def __init__(self, fns, path, freq, signal_type='pulse', **kw):
+    """
+    Time signals of probe files and their spectra.
+
+    Parameters
+    ----------
+    fns : str or list of str
+        Probe file names in `path`.
+    path : str
+        Simulation directory.
+    freq : float or sequence of float
+        Frequencies to evaluate, in Hz.
+    signal_type : {'pulse', 'periodic'}, optional
+        See :func:`openEMS.utilities.DFT_time2freq`.
+
+    Attributes
+    ----------
+    ui_time, ui_val : list of array
+        Per file: time in s and the value there.
+    ui_f_val : list of array
+        Per file: the spectrum at `freq`.
+    """
+    def __init__(self, fns: Union[str, Sequence[str]], path: 'PathLike', freq: 'Frequencies',
+                 signal_type: 'SignalType'='pulse') -> None:
         self.path = path
         if type(fns)==str:
             fns = [fns]
@@ -79,44 +112,116 @@ class UI_data:
 # Port Base-Class
 class Port(object):
     """
-    The port base class.
+    Base class of the ports. A port is a source, probes and possibly a resistor or
+    a piece of line in the structure. Do not create it directly: use the
+    ``Add...Port`` methods of :class:`openEMS.openEMS`.
 
-    :param CSX: Continuous Structure
-    :param port_nr: int -- port number, must be unique among all ports with the
-        same PortNamePrefix, as openEMS writes each port probe to a file named
-        after the port number
-    :param R: float -- port reference impedance, e.g. 50 (Ohms)
-    :param start, stop: (3,) array -- Start/Stop box coordinates
-    :param p_dir: int -- port direction
-    :param excite: float -- port excitation amplitude
-    :param priority: int -- priority of all contained primtives
-    :param PortNamePrefix: str -- a prefix for all ports-names
-    :param delay: float -- a positive delay value to e.g. emulate a phase shift
+    After the simulation, :meth:`CalcPort` reads the probes and sets the results:
+
+    * `uf_tot`, `uf_inc`, `uf_ref`: total, incident and reflected voltage in V,
+      over frequency; `if_tot`, `if_inc`, `if_ref` the currents in A
+    * `ut_tot` over `u_time` and `it_tot` over `i_time` in s: the time signals, and
+      for a real, scalar reference impedance also `ut_inc`, `ut_ref`, `it_inc`,
+      `it_ref`. The time signals are those at the measurement plane
+    * `P_inc`, `P_ref`, `P_acc`: incident, reflected and accepted power in W,
+      over frequency
+    * `Z_ref`: the reference impedance in ohm
+
+    Over frequency, the values of a pulse (`signal_type` 'pulse') are its
+    single-sided Fourier transform, i.e. a voltage in V*s, so compare them as
+    ratios, e.g. S-parameters or ``P_acc/P_inc``; the values of a periodic signal
+    are peak amplitudes. A power is ``0.5*Re(u*conj(i))``.
     """
-    def __init__(self, CSX, port_nr, start, stop, excite, **kw):
+    # set by ReadUIData(): totals, and the probe data they come from
+    uf_tot: 'ComplexArray'      # V, over frequency
+    if_tot: 'ComplexArray'      # A, over frequency
+    ut_tot: 'FloatArray'        # V, over u_time
+    it_tot: 'FloatArray'        # A, over i_time
+    u_time: 'FloatArray'        # s
+    i_time: 'FloatArray'        # s
+    u_data: UI_data           # voltage probe files
+    i_data: UI_data           # current probe files
+    # set by CalcPort(): incident and reflected waves, and powers
+    uf_inc: 'ComplexArray'      # V
+    uf_ref: 'ComplexArray'      # V
+    if_inc: 'ComplexArray'      # A
+    if_ref: 'ComplexArray'      # A
+    ut_inc: 'FloatArray'        # V, real scalar Z_ref only
+    ut_ref: 'FloatArray'        # V, real scalar Z_ref only
+    it_inc: 'FloatArray'        # A, real scalar Z_ref only
+    it_ref: 'FloatArray'        # A, real scalar Z_ref only
+    P_inc: 'FloatArray'         # W
+    P_ref: 'FloatArray'         # W
+    P_acc: 'FloatArray'         # W
+
+    _TIME_WAVES = ('ut_inc', 'ut_ref', 'it_inc', 'it_ref')
+    _RESULTS = ('uf_tot', 'if_tot', 'ut_tot', 'it_tot', 'u_time', 'i_time', 'u_data', 'i_data',
+                'uf_inc', 'uf_ref', 'if_inc', 'if_ref', 'P_inc', 'P_ref', 'P_acc',
+                'beta', 'ZL', 'u_mode_purity', 'i_mode_purity') + _TIME_WAVES
+
+    if not TYPE_CHECKING:   # a type checker would accept every name otherwise
+        def __getattr__(self, name):
+            # only called for an attribute that is not there
+            cls = type(self)
+            declared = any(name in getattr(c, '__annotations__', ()) for c in cls.__mro__)
+            if name in Port._RESULTS and declared:
+                if name in Port._TIME_WAVES and 'uf_inc' in self.__dict__:
+                    why = 'it is only there for a real, scalar reference impedance'
+                else:
+                    why = 'call CalcPort() first'
+                raise AttributeError("{} {}: no '{}', {}".format(
+                                     cls.__name__, self.__dict__.get('number'), name, why))
+            raise AttributeError("'{}' object has no attribute '{}'".format(cls.__name__, name))
+
+    def __init__(self, CSX: ContinuousStructure, port_nr: int, start: 'Vec3', stop: 'Vec3',
+                 excite: float, *, priority: int=0, PortNamePrefix: str='', delay: float=0,
+                 U_filenames: Optional[List[str]]=None,
+                 I_filenames: Optional[List[str]]=None) -> None:
         self.CSX      = CSX
         self.number   = port_nr
         self.excite   = excite
         self.start    = np.array(start, np.double)
         self.stop     = np.array(stop, np.double)
-        self.Z_ref    = None
-        self.U_filenames = kw.get('U_filenames', [])
-        self.I_filenames = kw.get('I_filenames', [])
-        self.port_props = []
+        self.Z_ref: 'Impedance | None' = None
+        self.U_filenames = [] if U_filenames is None else U_filenames
+        self.I_filenames = [] if I_filenames is None else I_filenames
+        self.port_props: List[CSProperties] = []
 
-        self.priority = 0
-        if 'priority' in kw:
-            self.priority = kw['priority']
-
-        self.prefix = ''
-        if 'PortNamePrefix' in kw:
-            self.prefix = kw['PortNamePrefix']
-        self.delay = 0
-
-        if 'delay' in kw:
-            self.delay = kw['delay']
+        self.priority = priority
+        self.prefix = PortNamePrefix
+        self.delay = delay
 
         self.lbl_temp = self.prefix + 'port_{}' +  '_{}'.format(self.number)
+
+    def _ReprArgs(self):
+        """Names and values a kind of port adds to its repr."""
+        return []
+
+    def __repr__(self) -> str:
+        args = [_format(self.number)]
+        named = self._ReprArgs() + [('start', self.start), ('stop', self.stop)]
+        if self.excite:
+            named.append(('excite', self.excite))
+            # SetEnabled() switches the sources in the structure
+            try:
+                enabled = all(p.GetEnabled() for p in self.port_props if type(p).__name__ == 'CSPropExcitation')
+            except Exception:       # the structure is gone
+                enabled = True
+            if not enabled:
+                named.append(('enabled', False))
+        for name, value, default in (('priority', self.priority, 0), ('PortNamePrefix', self.prefix, ''),
+                                     ('delay', self.delay, 0)):
+            if value != default:
+                named.append((name, value))
+        args += ['{}={}'.format(name, _format(value)) for name, value in named]
+        if 'uf_inc' in self.__dict__:       # CalcPort() was called
+            freq = self.u_data.freq
+            if len(freq) == 1:
+                args.append('results at {} Hz'.format(_format(freq[0])))
+            else:
+                args.append('results for {} frequencies {} ... {} Hz'.format(
+                            len(freq), _format(freq[0]), _format(freq[-1])))
+        return '{}({})'.format(type(self).__name__, ', '.join(args))
 
     def _AddProbe(self, CSX, name, **kw):
         # openEMS writes each probe to a file of its name, two probes with the
@@ -127,17 +232,20 @@ class Port(object):
                                  'must be unique (or use a different PortNamePrefix)'.format(self.number, name))
         return CSX.AddProbe(name, **kw)
 
-    def SetEnabled(self, val):
-        """ SetEnabled(val)
+    def SetEnabled(self, val: Union[bool, int]) -> None:
+        """
+        Switch this port's source on or off, so that the same structure can be run once
+        per port without building it again. A port that is off still records.
 
-        Enable or disable this port's excitation, so the same structure can be
-        run once per active port without rebuilding it. A passive port still
-        records what arrives at it.
+        Parameters
+        ----------
+        val : bool
+            True to excite from this port.
 
-        :param val: bool -- True to excite from this port
-
-        Raises an exception when enabling a port that was created with
-        ``excite=0`` and therefore has no excitation to enable.
+        Raises
+        ------
+        RuntimeError
+            If the port was created with ``excite=0`` and so has no source.
         """
         from CSXCAD.CSProperties import CSPropExcitation
         found_any = False
@@ -147,20 +255,31 @@ class Port(object):
                 found_any = True
         if not found_any and val:
             # if we attempt to activate this port and it does not have any excitation set, raise an exception!
-            raise Exception('Unable to enable port! No excitation found!')
+            raise RuntimeError('port {}: it has no source to enable, create it with excite != 0'.format(self.number))
 
-    def ReadUIData(self, sim_path, freq, signal_type ='pulse'):
-        """ ReadUIData(sim_path, freq, signal_type='pulse')
+    def _MeshLines(self, mesh, ny):
+        lines = mesh.GetLines(ny)
+        if len(lines)==0:
+            raise ValueError('{} {}: no mesh lines in direction {}, complete the mesh before adding '
+                             'the port'.format(type(self).__name__, self.number, 'xyz'[ny]))
+        return lines
 
-        Read the voltage and current probe files this port wrote and sum them
-        into the total voltage and current, in the time domain (`ut_tot`,
-        `it_tot`) and the frequency domain (`uf_tot`, `if_tot`). Called by
-        :meth:`CalcPort`; call it directly only to inspect the raw probe data.
+    def ReadUIData(self, sim_path: 'PathLike', freq: 'Frequencies',
+                   signal_type: 'SignalType'='pulse') -> None:
+        """
+        Read the probe files of the port and sum them into the total voltage and
+        current, over time (`ut_tot`, `it_tot`) and over frequency (`uf_tot`,
+        `if_tot`). :meth:`CalcPort` calls this; call it only to look at the probe data.
 
-        :param sim_path: str -- simulation directory holding the probe files
-        :param freq: array -- frequencies to evaluate
-        :param signal_type: str -- 'pulse' (default) or 'periodic', see
-            :func:`openEMS.utilities.DFT_time2freq`
+        Parameters
+        ----------
+        sim_path : str
+            Simulation directory with the probe files.
+        freq : float or sequence of float
+            Frequencies to evaluate, in Hz.
+        signal_type : {'pulse', 'periodic'}, optional
+            'pulse' (default) for a signal that has decayed, 'periodic' for a steady
+            state, e.g. a sine excitation.
         """
         self.u_data = UI_data(self.U_filenames, sim_path, freq, signal_type )
         self.uf_tot = 0
@@ -183,40 +302,54 @@ class Port(object):
         self.i_mode_purity = self.i_data.ui_mode_purity
 
 
-    def CalcPort(self, sim_path, freq, ref_impedance=None, ref_plane_shift=None, signal_type='pulse'):
-        """ CalcPort(sim_path, freq, ref_impedance=None, ref_plane_shift=None, signal_type='pulse')
+    def CalcPort(self, sim_path: 'PathLike', freq: 'Frequencies',
+                 ref_impedance: 'Impedance | None'=None, ref_plane_shift: Optional[float]=None,
+                 signal_type: 'SignalType'='pulse') -> None:
+        """
+        Read the probe files of the port and split voltage and current into incident
+        and reflected waves. Call it after :meth:`openEMS.openEMS.Run`, once
+        per port; the results are listed at :class:`Port`.
 
-        Post-process this port: read its probe files and separate the total
-        voltage and current into incident and reflected waves. Run it after
-        the simulation, once per port, before reading any of the results.
+        Parameters
+        ----------
+        sim_path : str
+            Simulation directory with the probe files.
+        freq : float or sequence of float
+            Frequencies to evaluate, in Hz.
+        ref_impedance : float, complex or array, optional
+            Impedance to refer the waves to, in ohm. Default: the resistance of a
+            lumped or curve port, the measured line impedance of a transmission line
+            port, the wave impedance of a waveguide port.
+        ref_plane_shift : float, optional
+            Move the reference plane to this distance from the port's `start`, in
+            drawing units. Transmission line and waveguide ports only; by default it is
+            the measurement plane. Moves the results over frequency, not the time
+            signals.
+        signal_type : {'pulse', 'periodic'}, optional
+            'pulse' (default) for a signal that has decayed, 'periodic' for a steady
+            state, e.g. a sine excitation.
 
-        The results are attributes of the port: `uf_inc`, `uf_ref`, `uf_tot`
-        and the matching `if_*` currents in the frequency domain, `ut_*` and
-        `it_*` in the time domain (incident and reflected only for a scalar
-        reference impedance), and the powers `P_inc`, `P_ref` and `P_acc`.
-        S-parameters follow from the ratios, e.g.
-        ``s11 = port[0].uf_ref / port[0].uf_inc``.
+        Examples
+        --------
+        A two port measurement, `port1` excited:
 
-        :param sim_path: str -- simulation directory holding the probe files
-        :param freq: array -- frequencies to evaluate
-        :param ref_impedance: float or array -- reference impedance to
-            normalize to, e.g. 50. Defaults to the port resistance for a
-            lumped port, or the extracted line impedance for a transmission
-            line or waveguide port.
-        :param ref_plane_shift: float -- move the reference plane by this
-            distance in drawing units (transmission line and waveguide ports)
-        :param signal_type: str -- 'pulse' (default) or 'periodic'
+        .. code-block:: python
+
+            freq = np.linspace(1e9, 6e9, 501)
+            for port in (port1, port2):
+                port.CalcPort(sim_path, freq, ref_impedance=50)
+            s11 = port1.uf_ref / port1.uf_inc
+            s21 = port2.uf_ref / port1.uf_inc
         """
         self.ReadUIData(sim_path, freq, signal_type)
+        for name in self._TIME_WAVES:    # not every call sets them again
+            self.__dict__.pop(name, None)
 
-        if ref_impedance is not None:
-            self.Z_ref = ref_impedance
-        if self.Z_ref is None:
-            raise Exception('Port Z_ref should not be None!')
-
+        # first, while Z_ref is still the line impedance
         if ref_plane_shift is not None:
             if not hasattr(self, 'beta'):
-                raise Exception('Port has no beta attribute!')
+                raise ValueError('port {}: a {} has no reference plane to move, do not give '
+                                 'ref_plane_shift'.format(self.number, type(self).__name__))
             shift = ref_plane_shift
             if self.measplane_shift:
                 shift -= self.measplane_shift
@@ -227,12 +360,17 @@ class Port(object):
             self.uf_tot = uf_tot
             self.if_tot = if_tot
 
+        if ref_impedance is not None:
+            self.Z_ref = ref_impedance
+        if self.Z_ref is None:
+            raise ValueError('port {}: no reference impedance, give ref_impedance'.format(self.number))
+
         self.uf_inc = 0.5 * ( self.uf_tot + self.if_tot * self.Z_ref )
         self.if_inc = 0.5 * ( self.if_tot + self.uf_tot / self.Z_ref )
         self.uf_ref = self.uf_tot - self.uf_inc
         self.if_ref = self.if_inc - self.if_tot
 
-        if type(self.Z_ref) in [int, float]:
+        if np.ndim(self.Z_ref)==0 and not np.iscomplexobj(self.Z_ref):
             self.ut_inc = 0.5 * ( self.ut_tot + self.it_tot * self.Z_ref )
             self.it_inc = 0.5 * ( self.it_tot + self.ut_tot / self.Z_ref )
             self.ut_ref = self.ut_tot - self.ut_inc
@@ -248,20 +386,30 @@ class Port(object):
 
 class LumpedPort(Port):
     """
-    The lumped port.
+    A resistance between two points with a voltage probe, a current probe and, if
+    excited, a source.
 
-    See Also
-    --------
-    Port
+    Create it with :meth:`openEMS.openEMS.AddLumpedPort`, which also passes the
+    structure; the parameters are described there. Note that the direction argument is called
+    `exc_dir` here.
     """
-    def __init__(self, CSX,  port_nr, R, start, stop, exc_dir, excite=0, **kw):
-        super(LumpedPort, self).__init__(CSX, port_nr=port_nr, start=start, stop=stop, excite=excite, **kw)
+    def _ReprArgs(self):
+        return [('R', self.R), ('p_dir', 'xyz'[self.exc_ny])]
+
+    def __init__(self, CSX: ContinuousStructure, port_nr: int, R: float, start: 'Vec3',
+                 stop: 'Vec3', exc_dir: 'Direction', excite: float=0, *, priority: int=0,
+                 PortNamePrefix: str='', delay: float=0) -> None:
+        super(LumpedPort, self).__init__(CSX, port_nr=port_nr, start=start, stop=stop, excite=excite,
+                                         priority=priority, PortNamePrefix=PortNamePrefix, delay=delay)
+        if not R >= 0:
+            raise ValueError('LumpedPort {}: R must be 0 (a short) or positive, in ohm, got {!r}'.format(port_nr, R))
         self.R = R
         self.exc_ny  = CheckNyDir(exc_dir)
 
         self.direction = np.sign(self.stop[self.exc_ny]-self.start[self.exc_ny])
         if not self.start[self.exc_ny]!=self.stop[self.exc_ny]:
-            raise Exception('LumpedPort: start and stop may not be identical in excitation direction')
+            raise ValueError('LumpedPort {}: start and stop must differ in p_dir={!r}, got start={} stop={}'.format(
+                             port_nr, exc_dir, _format(self.start), _format(self.stop)))
 
         if self.R > 0:
             lumped_R = CSX.AddLumpedElement(self.lbl_temp.format('resist'), ny=self.exc_ny, caps=True, R=self.R)
@@ -295,52 +443,69 @@ class LumpedPort(Port):
         i_probe.AddBox(i_start, i_stop)
         self.port_props.append(i_probe)
 
-    def CalcPort(self, sim_path, freq, ref_impedance=None, ref_plane_shift=None, signal_type='pulse'):
-        """ CalcPort(sim_path, freq, ref_impedance=None, ref_plane_shift=None, signal_type='pulse')
-
-        As :meth:`Port.CalcPort`, with the reference impedance defaulting to
-        the port resistance `R`. A lumped port has no reference plane to move,
-        so `ref_plane_shift` is ignored.
+    def CalcPort(self, sim_path: 'PathLike', freq: 'Frequencies',
+                 ref_impedance: 'Impedance | None'=None, ref_plane_shift: Optional[float]=None,
+                 signal_type: 'SignalType'='pulse') -> None:
+        """
+        As :meth:`Port.CalcPort`, the reference impedance being the port resistance `R`
+        by default. A lumped port has no reference plane to move: do not give
+        `ref_plane_shift`.
         """
         if ref_impedance is None:
             self.Z_ref = self.R
-        if ref_plane_shift is not None:
-            Warning('A lumped port does not support a reference plane shift! Ignoring...')
         super(LumpedPort, self).CalcPort(sim_path, freq, ref_impedance, ref_plane_shift, signal_type)
 
 class MSLPort(Port):
     """
-    The microstrip transmission line port.
+    A microstrip line with three voltage and two current probes, from which the
+    line impedance and `beta`, the propagation constant in 1/m, are measured.
 
-    :param prop_dir: int/str -- direction of propagation
+    Create it with :meth:`openEMS.openEMS.AddMSLPort`, which also passes the
+    structure; the parameters are described there.
 
-    See Also
-    --------
-    Port
+    Attributes
+    ----------
+    measplane_shift : float
+        Distance of the measurement plane from `start`, in drawing units, on a mesh
+        line.
     """
-    def __init__(self, CSX, port_nr, metal_prop, start, stop, prop_dir, exc_dir, excite=0, **kw):
-        super(MSLPort, self).__init__(CSX, port_nr=port_nr, start=start, stop=stop, excite=excite, **kw)
+    beta: 'ComplexArray'        # 1/m, propagation constant, set by CalcPort()
+    measplane_shift: float    # drawing units, from start
+
+    def _ReprArgs(self):
+        args = [('prop_dir', 'xyz'[self.prop_ny]), ('exc_dir', 'xyz'[self.exc_ny]),
+                ('measplane_shift', self.measplane_shift)]
+        if not np.isinf(self.feed_R):
+            args.append(('Feed_R', self.feed_R))
+        return args
+
+    def __init__(self, CSX: ContinuousStructure, port_nr: int, metal_prop: CSProperties,
+                 start: 'Vec3', stop: 'Vec3', prop_dir: 'Direction', exc_dir: 'Direction',
+                 excite: float=0, *, FeedShift: float=0, MeasPlaneShift: Optional[float]=None,
+                 Feed_R: float=np.inf, priority: int=0, PortNamePrefix: str='',
+                 delay: float=0) -> None:
+        super(MSLPort, self).__init__(CSX, port_nr=port_nr, start=start, stop=stop, excite=excite,
+                                      priority=priority, PortNamePrefix=PortNamePrefix, delay=delay)
         self.exc_ny  = CheckNyDir(exc_dir)
         self.prop_ny = CheckNyDir(prop_dir)
         self.direction   = np.sign(stop[self.prop_ny]-start[self.prop_ny])
         self.upside_down = np.sign(stop[self.exc_ny]  -start[self.exc_ny])
         if not (self.start!=self.stop).all():
-            raise Exception('Start coordinate must not be equal to stop coordinate')
+            raise ValueError('MSLPort {}: start and stop must differ in all three directions, got start={} '
+                             'stop={}'.format(port_nr, _format(self.start), _format(self.stop)))
 #        assert stop[self.prop_ny]!=start[self.prop_ny], 'port length in propergation direction may not be zero!'
 #        assert stop[self.exc_ny] !=start[self.exc_ny], 'port length in propergation direction may not be zero!'
         if not self.exc_ny!=self.prop_ny:
-            raise Exception('Excitation direction must not be equal to propagation direction')
+            raise ValueError('MSLPort {}: exc_dir={!r} must differ from prop_dir={!r}'.format(port_nr, exc_dir, prop_dir))
 
-        self.feed_shift = 0
-        if 'FeedShift' in kw:
-            self.feed_shift = kw['FeedShift']
-        self.measplane_shift = 0.5*np.abs(self.start[self.prop_ny]-self.stop[self.prop_ny])
-        if 'MeasPlaneShift' in kw:
-            self.measplane_shift =  kw['MeasPlaneShift']
+        self.feed_shift = FeedShift
+        self.measplane_shift = MeasPlaneShift
+        if MeasPlaneShift is None:
+            self.measplane_shift = 0.5*np.abs(self.start[self.prop_ny]-self.stop[self.prop_ny])
         self.measplane_pos = self.start[self.prop_ny] + self.measplane_shift*self.direction
-        self.feed_R = np.inf
-        if 'Feed_R' in kw:
-            self.feed_R = kw['Feed_R']
+        if not Feed_R >= 0:
+            raise ValueError('MSLPort {}: Feed_R must be 0 (a short), positive or inf (none), got {!r}'.format(port_nr, Feed_R))
+        self.feed_R = Feed_R
 
         # add metal msl-plane
         MSL_start = np.array(self.start)
@@ -351,7 +516,8 @@ class MSLPort(Port):
         mesh = CSX.GetGrid()
         prop_lines = mesh.GetLines(self.prop_ny)
         if not len(prop_lines)>5:
-            raise Exception('At least 5 lines in propagation direction required!')
+            raise ValueError('MSLPort {}: the mesh needs at least 6 lines in the propagation direction, got {}: '
+                             'complete the mesh before adding the port'.format(port_nr, len(prop_lines)))
         meas_pos_idx = np.argmin(np.abs(prop_lines-self.measplane_pos))
         if meas_pos_idx==0:
             meas_pos_idx=1
@@ -416,9 +582,9 @@ class MSLPort(Port):
                 lumped_R.AddBox(R_start, R_stop)
                 self.port_props.append(lumped_R)
 
-    def ReadUIData(self, sim_path, freq, signal_type ='pulse'):
-        """ ReadUIData(sim_path, freq, signal_type='pulse')
-
+    def ReadUIData(self, sim_path: 'PathLike', freq: 'Frequencies',
+                   signal_type: 'SignalType'='pulse') -> None:
+        """
         As :meth:`Port.ReadUIData`, but the total voltage and current are taken
         from the probe at the measurement plane rather than summed over all
         probes; the other probes are used to separate the traveling waves.
@@ -448,54 +614,60 @@ class MSLPort(Port):
 
 class WaveguidePort(Port):
     """
-    Base class for any waveguide port.
+    A waveguide port with a mode given by formulas or by files: a source plane at
+    `start`, mode matching probes at `stop`.
 
-    The mode shape can be supplied either as analytic expressions (E_WG_func /
-    H_WG_func) or as an HDF5 mode file (E_WG_file / H_WG_file).  Exactly one
-    of the two sources must be provided.
+    Create it with :meth:`openEMS.openEMS.AddWaveGuidePort`, which also passes the
+    structure; the parameters are described there. There the direction is `p_dir` and the mode
+    `E_func`, `H_func`, `E_file`, `H_file`; here they are `exc_dir`, `E_WG_func`,
+    `H_WG_func`, `E_WG_file` and `H_WG_file`.
 
-    Parameters
+    Notes
+    -----
+    `local_origin` is a Cartesian point for any mesh type. The mesh coordinates are
+    converted to Cartesian, shifted by it, and only then are ``x``, ``y``, ``z``,
+    ``rho``, ``a``, ``r`` and ``t`` of the mode formulas or files derived from
+    them, so ``rho`` and ``a`` are measured from that point. The source and both
+    probes get the same origin, which keeps the excited and the probed mode the
+    same. ``'corner'`` is the smaller of `start` and `stop` per axis, ``'center'``
+    the middle. Both derive from mesh coordinates and therefore work on a Cartesian
+    mesh only; on a cylindrical mesh give the point, ``[0, 0, z]`` to stay on the
+    axis.
+
+    Attributes
     ----------
-    exc_dir : int or str
-        Propagation direction of the waveguide (0/'x', 1/'y', 2/'z').
-    E_WG_func : list of str or None
-        Electric field mode profile as a list of three fparser expressions,
-        one per Cartesian component.  Use ``None`` when supplying a mode file.
-    H_WG_func : list of str or None
-        Magnetic field mode profile as a list of three fparser expressions.
-        Use ``None`` when supplying a mode file.
     kc : float
-        Cut-off wavenumber of the mode in drawing units (e.g. pi/a for TE10).
-        Used by :meth:`~openEMS.ports.Port.CalcPort` to compute the propagation constant beta and
-        the analytic waveguide impedance.
-    E_WG_file : str or None
-        Path to an HDF5 file containing the electric field mode profile.
-        Required when E_WG_func / H_WG_func are ``None``.
-    H_WG_file : str or None
-        Path to an HDF5 file containing the magnetic field mode profile.
-        Required when E_WG_func / H_WG_func are ``None``.
-    local_origin : array-like, 'corner', 'center', or None
-        Coordinate origin used when evaluating mode functions or looking up
-        mode file data, given as a **Cartesian** point for any mesh type.
-        Coordinates are converted to Cartesian and shifted by this amount, and
-        only then are ``x``/``y``/``z``/``rho``/``a``/``r``/``t`` derived, so
-        that ``rho`` and ``a`` are measured from this point.  Both the
-        excitation and the two mode-match probes receive the same origin, which
-        is what keeps the excited and the probed mode identical.  Shorthands:
-        ``'corner'`` resolves to ``min(start, stop)`` per axis; ``'center'``
-        resolves to the midpoint.  Because they derive from ``start``/``stop``,
-        which are given in mesh coordinates, the shorthands are Cartesian-mesh
-        only -- on a cylindrical mesh pass an explicit vector (``[0, 0, z]``
-        keeps the mode centered on the mesh axis).  Default ``None`` means no
-        shift (global coordinates are used as-is).
+        Cutoff wavenumber in 1/m.
+    beta : array
+        Propagation constant in 1/m, set by CalcPort, imaginary below cutoff only if
+        `freq` is complex.
+    ZL : array or float
+        Wave impedance in ohm, set by CalcPort.
+    u_mode_purity, i_mode_purity : list
+        Per probe, over time: how much of the field is in the mode, 1 for a pure
+        mode, or None.
 
     See Also
     --------
-    Port, RectWGPort
-
+    RectWGPort, CircWGPort
     """
-    def __init__(self, CSX, port_nr, start, stop, exc_dir, E_WG_func, H_WG_func, kc, excite = 0, excite_type = 0, E_WG_file = None, H_WG_file = None, local_origin = None, **kw):
-        super(WaveguidePort, self).__init__(CSX, port_nr=port_nr, start=start, stop=stop, excite=excite, excite_type=excite_type, **kw)
+    beta: 'FloatArray'          # 1/m, propagation constant, set by CalcPort()
+    measplane_shift: float    # drawing units, from start
+    ZL: 'Impedance'             # Ohm, wave impedance, set by CalcPort()
+    u_mode_purity: 'list[Optional[FloatArray]]'    # per voltage probe, set by CalcPort()
+    i_mode_purity: 'list[Optional[FloatArray]]'    # per current probe, set by CalcPort()
+
+    def _ReprArgs(self):
+        return [('p_dir', 'xyz'[self.exc_ny]), ('kc', self.kc)]
+
+    def __init__(self, CSX: ContinuousStructure, port_nr: int, start: 'Vec3', stop: 'Vec3',
+                 exc_dir: 'Direction', E_WG_func: 'ModeFunction | None',
+                 H_WG_func: 'ModeFunction | None', kc: float, excite: float=0,
+                 excite_type: int=0, E_WG_file: Optional[str]=None, H_WG_file: Optional[str]=None,
+                 local_origin: 'Vec3 | str | None'=None, *, priority: int=0,
+                 PortNamePrefix: str='', delay: float=0) -> None:
+        super(WaveguidePort, self).__init__(CSX, port_nr=port_nr, start=start, stop=stop, excite=excite,
+                                            priority=priority, PortNamePrefix=PortNamePrefix, delay=delay)
         self.exc_ny  = CheckNyDir(exc_dir)
         self.ny_P  = (self.exc_ny+1)%3
         self.ny_PP = (self.exc_ny+2)%3
@@ -503,7 +675,8 @@ class WaveguidePort(Port):
         self.ref_index = 1
 
         if (self.excite!=0 and stop[self.exc_ny]==start[self.exc_ny]):
-            raise Exception('Port length in excitation direction may not be zero if port is excited!')
+            raise ValueError('port {}: start and stop of an excited waveguide port must differ in the '
+                             'propagation direction'.format(port_nr))
 
         self.kc = kc
         self.E_func = E_WG_func
@@ -518,7 +691,7 @@ class WaveguidePort(Port):
         # instead of silently handing cylindrical components to the solver.
         if isinstance(local_origin, str):
             if CSX.GetGrid().GetMeshType() == CoordinateSystem.CYLINDRICAL:
-                raise Exception("local_origin '{}' is not supported on a cylindrical mesh; "
+                raise ValueError("local_origin '{}' is not supported on a cylindrical mesh; "
                                 'pass an explicit Cartesian [x,y,z] vector '
                                 '(use [0,0,z] to stay on the mesh axis)'.format(local_origin))
             if local_origin == 'corner':
@@ -526,12 +699,21 @@ class WaveguidePort(Port):
             elif local_origin == 'center':
                 local_origin = 0.5 * (np.array(start) + np.array(stop))
             else:
-                raise Exception("unknown local_origin value '{}'; use 'corner', "
+                raise ValueError("unknown local_origin value '{}'; use 'corner', "
                                 "'center' or an [x,y,z] vector".format(local_origin))
         elif local_origin is not None:
             local_origin = np.array(local_origin, dtype=float)
 
+        if excite_type not in [0,1,2,3]:
+            raise ValueError('port {}: excite_type must be 0..3, got {!r}'.format(port_nr, excite_type))
+
         use_function_expr = (self.E_func is not None) and (self.H_func is not None)
+        if use_function_expr:
+            if not isinstance(self.E_func, (list, tuple, np.ndarray)):
+                raise TypeError('port {}: E_func and H_func must be 3 formulas each, got {!r}'.format(port_nr, self.E_func))
+        elif not ((type(self.E_file) is str) and (type(self.H_file) is str)):
+            raise TypeError('port {}: without E_func and H_func both E_file and H_file must be given, HDF5 file '
+                            'names, got {!r} and {!r}'.format(port_nr, self.E_file, self.H_file))
 
         if excite != 0:
             e_start = np.array(start)
@@ -543,27 +725,17 @@ class WaveguidePort(Port):
 
 
             if not use_function_expr:
-                if not ((type(self.E_file) is str) and (type(self.H_file) is str)):
-                    raise Exception('Both E_WG_file and H_WG_file must be strings (HDF5 file paths)')
-
                 # E-field (TE case)
                 if excite_type in [0,1]:
                     exc.SetWeightFile(self.E_file)
                 # H-field (TM case)
-                elif excite_type in [2,3]:
-                    exc.SetWeightFile(self.H_file)
                 else:
-                    raise Exception('Unsupported excitation type. Only 0 or 2 for WaveguidePort')
+                    exc.SetWeightFile(self.H_file)
             else:
-                if not (type(self.E_func) is list):
-                    raise Exception('Unsupported input type for "E_WG_func" or "H_WG_func". Expected a list of strings')
-
                 if excite_type in [0,1]:
                     exc.SetWeightFunction([str(x) for x in self.E_func])
-                elif excite_type in [2,3]:
-                    exc.SetWeightFunction([str(x) for x in self.H_func])
                 else:
-                    raise Exception('Unsupported excitation type. Only 0 or 2 for WaveguidePort')
+                    exc.SetWeightFunction([str(x) for x in self.H_func])
 
             # For the mode file to be used correctly, the direction of
             # propagation has to be explicitly set.
@@ -606,15 +778,19 @@ class WaveguidePort(Port):
         i_probe.AddBox(m_start, m_stop)
         self.port_props.append(i_probe)
 
-    def CalcPort(self, sim_path, freq, ref_impedance=None, ref_plane_shift=None, signal_type='pulse', ZL = -1):
-        """ CalcPort(sim_path, freq, ref_impedance=None, ref_plane_shift=None, signal_type='pulse', ZL=-1)
+    def CalcPort(self, sim_path: 'PathLike', freq: 'Frequencies',
+                 ref_impedance: 'Impedance | None'=None, ref_plane_shift: Optional[float]=None,
+                 signal_type: 'SignalType'='pulse', ZL: float=-1) -> None:
+        """
+        As :meth:`Port.CalcPort`; the propagation constant `beta` and the wave
+        impedance `ZL` follow from the cutoff wavenumber `kc`, and the waves are
+        referred to `ZL` unless `ref_impedance` is given. Only above the cutoff
+        frequency.
 
-        As :meth:`Port.CalcPort`, but the propagation constant `beta` and the
-        wave impedance `ZL` are calculated analytically from the mode's cutoff
-        wavenumber, and the S-parameters are normalized to `ZL` unless
-        `ref_impedance` is given.
-
-        :param ZL: float -- override the analytic wave impedance
+        Parameters
+        ----------
+        ZL : float, optional
+            Wave impedance in ohm to use instead of the analytic one.
         """
         k = 2.0*np.pi*np.asarray(freq)/C0*self.ref_index
         self.beta = np.sqrt(k**2 - self.kc**2)
@@ -622,48 +798,39 @@ class WaveguidePort(Port):
             self.ZL = k * Z0 / self.beta    #analytic waveguide impedance
         else:
             self.ZL = ZL
-        if ref_impedance is None:
-            self.Z_ref = self.ZL
+        self.Z_ref = self.ZL
         super(WaveguidePort, self).CalcPort(sim_path, freq, ref_impedance, ref_plane_shift, signal_type)
 
 class RectWGPort(WaveguidePort):
     """
-    Rectangular waveguide port with automatic TE mode profile generation.
+    A port for a TE mode of a rectangular waveguide, with the mode formulas of
+    Pozar, Microwave Engineering.
 
-    Constructs the analytic TE_mn mode functions (Pozar, Microwave Engineering)
-    and forwards them to :class:`WaveguidePort`.  Only TE modes are currently
-    supported.
-
-    Parameters
-    ----------
-    a : float
-        Waveguide width in metres (dimension along the first transverse axis).
-    b : float
-        Waveguide height in metres (dimension along the second transverse axis).
-    mode_name : str
-        Four-character mode string, e.g. ``'TE10'`` or ``'TE11'``.
-    local_origin : array-like, 'corner', 'center', or None
-        Defaults to ``'corner'`` so that the generated mode functions, which
-        are defined relative to the lower-left corner of the port, are
-        evaluated correctly regardless of where the port is placed in the mesh.
-        See :class:`WaveguidePort` for the full description.
+    Create it with :meth:`openEMS.openEMS.AddRectWaveGuidePort`, which also passes the
+    structure; the parameters are described there. There the direction is `p_dir`, here
+    `exc_dir`.
 
     See Also
     --------
-    Port, WaveguidePort
-
+    WaveguidePort
     """
-    def __init__(self, CSX, port_nr, start, stop, exc_dir, a, b, mode_name, excite=0, local_origin='corner', **kw):
-        Port.__init__(self, CSX, port_nr, start, stop, excite=0, **kw)
+    def _ReprArgs(self):
+        return [('p_dir', 'xyz'[self.exc_ny]), ('a', self.WG_size[0]), ('b', self.WG_size[1]),
+                ('mode_name', self.WG_mode)]
+
+    def __init__(self, CSX: ContinuousStructure, port_nr: int, start: 'Vec3', stop: 'Vec3',
+                 exc_dir: 'Direction', a: float, b: float, mode_name: str, excite: float=0,
+                 local_origin: 'Vec3 | str | None'='corner', *, excite_type: int=0,
+                 priority: int=0, PortNamePrefix: str='', delay: float=0) -> None:
         self.exc_ny  = CheckNyDir(exc_dir)
         self.ny_P  = (self.exc_ny+1)%3
         self.ny_PP = (self.exc_ny+2)%3
         self.WG_size = [a, b]
 
         self.WG_mode = mode_name
-        if not len(self.WG_mode)==4:
-            raise Exception('Invalid mode definition')
-        self.unit = self.CSX.GetGrid().GetDeltaUnit()
+        if not (len(self.WG_mode)==4 and self.WG_mode[2:].isdigit()):
+            raise ValueError("RectWGPort {}: mode_name must be like 'TE10', got {!r}".format(port_nr, mode_name))
+        self.unit = CSX.GetGrid().GetDeltaUnit()
         if self.WG_mode.startswith('TE'):
             self.TE = True
             self.TM = False
@@ -674,7 +841,7 @@ class RectWGPort(WaveguidePort):
         self.N = float(self.WG_mode[3])
 
         if not self.TE:
-            raise Exception('Currently only TE-modes are supported! Mode found: {}'.format(self.WG_mode))
+            raise ValueError('RectWGPort {}: only TE modes are supported, got mode_name={!r}'.format(port_nr, mode_name))
 
         # values by David M. Pozar, Microwave Engineering, third edition
         a = self.WG_size[0]
@@ -700,57 +867,34 @@ class RectWGPort(WaveguidePort):
         if self.N>0:
             H_func[self.ny_PP] = '{}*cos({}*{})*sin({}*{})'.format(self.N/b, self.M*np.pi/a, name_P, self.N*np.pi/b, name_PP)
 
-        super(RectWGPort, self).__init__(CSX, port_nr=port_nr, start=start, stop=stop, exc_dir=exc_dir, E_WG_func=E_func, H_WG_func=H_func, kc=kc, excite=excite, local_origin=local_origin, **kw)
+        super(RectWGPort, self).__init__(CSX, port_nr=port_nr, start=start, stop=stop, exc_dir=exc_dir, E_WG_func=E_func, H_WG_func=H_func, kc=kc, excite=excite, excite_type=excite_type, local_origin=local_origin,
+                                         priority=priority, PortNamePrefix=PortNamePrefix, delay=delay)
 
 class CircWGPort(WaveguidePort):
-    """Circular waveguide port with analytic TE mode profile.
+    """
+    A port for a TE mode of a circular waveguide, with the mode formulas of Pozar,
+    Microwave Engineering.
 
-    Generates Bessel-function mode functions (Pozar 3rd ed.) and forwards
-    them to :class:`WaveguidePort`.  Only TE modes with the listed (n, m)
-    indices are supported.
-
-    Parameters
-    ----------
-    exc_dir : int or str
-        Propagation direction: 0/'x', 1/'y', or 2/'z'.  The mode functions
-        are expressed in the two transverse Cartesian coordinates, so all
-        three directions are supported.
-    radius : float
-        Waveguide radius in metres.
-    mode_name : str
-        Four-character TE mode string, e.g. ``'TE11'`` or ``'TE21'``.
-    pol_ang : float, optional
-        Polarisation angle in radians (0 = horizontal, pi/2 = vertical).
-    local_origin : array-like, 'corner', or 'center', optional
-        Forwarded to :class:`WaveguidePort`.  Defaults to ``'center'`` so
-        that the mode functions are evaluated relative to the port midpoint.
-        Ignored on a cylindrical mesh, see the notes below.
+    Create it with :meth:`openEMS.openEMS.AddCircWaveGuidePort`, which also passes the
+    structure; the parameters are described there.
 
     Notes
     -----
-    On a **cylindrical** mesh the mode profile is used in its native
-    (rho, a, z) form and the propagation direction must be ``'z'``.  ``rho``
-    and ``a`` are then the mesh coordinates themselves, already measured from
-    the mesh axis = the waveguide axis, so no ``local_origin`` shift is
-    applied (the port box spans the full 0..2*pi in ``a``, whose midpoint is
-    not a point on the axis).  On a Cartesian mesh the profile is converted
-    to the two transverse Cartesian components and masked to ``rho < radius``.
+    The modes are named 'TEnm', with the zeros p'_nm of J_n':
 
-    Supported modes and their Bessel zeros p'_nm (zeros of J_n'):
+    ====  ======  ====  =====  ====  =====
+    TE01   3.832  TE11  1.841  TE21  3.054
+    TE02   7.016  TE12  5.331  TE22  6.706
+    TE03  10.174  TE13  8.536  TE23  9.970
+    ====  ======  ====  =====  ====  =====
 
-      TE01 3.832  TE11 1.841  TE21 3.054
-      TE02 7.016  TE12 5.331  TE22 6.706
-      TE03 10.174 TE13 8.536  TE23 9.970
-
-    For each propagation direction the two transverse Cartesian coordinates
-    (u, v) are determined by ``ny_P = (exc_ny+1)%3`` and
-    ``ny_PP = (exc_ny+2)%3``.  The transverse radius and angle are then
-    ``rho_t = sqrt(u²+v²)`` and ``a_t = atan2(v, u)``, which replace the
-    xy-plane built-ins ``rho`` and ``a`` used in earlier versions.
+    On a cylindrical mesh the guide runs along z, around the mesh axis. On a
+    Cartesian mesh it can run along any axis, centered at `local_origin`, and the
+    mode is zero outside of `radius`.
 
     See Also
     --------
-    Port, WaveguidePort, RectWGPort
+    WaveguidePort
     """
 
     _pnm = {
@@ -759,17 +903,24 @@ class CircWGPort(WaveguidePort):
         (0, 3): 10.174, (1, 3): 8.536,  (2, 3): 9.970,
     }
 
-    def __init__(self, CSX, port_nr, start, stop, exc_dir, radius, mode_name,
-                 pol_ang=0, excite=0, local_origin='center', **kw):
-        Port.__init__(self, CSX, port_nr, start, stop, excite=0, **kw)
+    def _ReprArgs(self):
+        args = [('exc_dir', 'xyz'[self.exc_ny]), ('radius', self.radius), ('mode_name', self.WG_mode)]
+        if self.pol_ang:
+            args.append(('pol_ang', self.pol_ang))
+        return args
 
-        if not mode_name.upper().startswith('TE'):
-            raise Exception('CircWGPort: only TE modes are supported')
+    def __init__(self, CSX: ContinuousStructure, port_nr: int, start: 'Vec3', stop: 'Vec3',
+                 exc_dir: 'Direction', radius: float, mode_name: str, pol_ang: float=0,
+                 excite: float=0, local_origin: 'Vec3 | str | None'='center', *,
+                 excite_type: int=0, priority: int=0, PortNamePrefix: str='',
+                 delay: float=0) -> None:
+
+        modes = ['TE{}{}'.format(*nm) for nm in self._pnm]
+        if mode_name.upper() not in modes:
+            raise ValueError('CircWGPort {}: mode_name must be one of {}, got {!r}'.format(port_nr, ', '.join(modes), mode_name))
         n = int(mode_name[2])
         m = int(mode_name[3])
-        pnm = self._pnm.get((n, m))
-        if pnm is None:
-            raise Exception('CircWGPort: unsupported TE_nm mode: {}'.format(mode_name))
+        pnm = self._pnm[(n, m)]
 
         unit    = CSX.GetGrid().GetDeltaUnit()
         kc      = pnm / radius       # cut-off wavenumber, 1/m
@@ -785,7 +936,7 @@ class CircWGPort(WaveguidePort):
             # Cylindrical mesh: rho/a are the mesh coordinates themselves and are
             # already measured from the mesh axis, which is the waveguide axis.
             if exc_ny != 2:
-                raise Exception('CircWGPort: on a cylindrical mesh the propagation '
+                raise ValueError('CircWGPort: on a cylindrical mesh the propagation '
                                 'direction must be z')
             rho_t = 'rho'
             a_t   = 'a'
@@ -813,7 +964,7 @@ class CircWGPort(WaveguidePort):
             # origin --> no shift at all.
             E_func = [Er, Ea, '0']
             H_func = [Hr, Ha, '0']
-            if local_origin in ('center', 'corner'):
+            if isinstance(local_origin, str) and local_origin in ('center', 'corner'):
                 local_origin = None
         else:
             # Cartesian conversion: cos(a_t)=u/rho_t, sin(a_t)=v/rho_t; map to transverse axes
@@ -828,72 +979,56 @@ class CircWGPort(WaveguidePort):
             H_func[ny_P]  = '(({Hr})*({ca})-({Ha})*({sa}))*{m}'.format(Hr=Hr, Ha=Ha, ca=cos_a, sa=sin_a, m=mask)
             H_func[ny_PP] = '(({Hr})*({sa})+({Ha})*({ca}))*{m}'.format(Hr=Hr, Ha=Ha, ca=cos_a, sa=sin_a, m=mask)
 
+        self.radius  = radius
+        self.pol_ang = pol_ang
+        self.WG_mode = mode_name
+
         super(CircWGPort, self).__init__(
             CSX, port_nr=port_nr, start=start, stop=stop,
             exc_dir=exc_dir, E_WG_func=E_func, H_WG_func=H_func,
-            kc=kc, excite=excite, local_origin=local_origin, **kw)
+            kc=kc, excite=excite, excite_type=excite_type, local_origin=local_origin,
+            priority=priority, PortNamePrefix=PortNamePrefix, delay=delay)
 
 
 class CoaxialPort(Port):
-    """Coaxial transmission line port.
-
-    Creates the coaxial geometry (inner conductor, outer shell, optional
-    dielectric fill), voltage/current probes for the differential TL method,
-    and an optional weighted radial-field excitation.
-
-    Parameters
-    ----------
-    pec_prop : CSProperties
-        Metal property for the inner conductor and outer shell.
-    mat_prop : CSProperties or None
-        Dielectric property for the filling between the conductors.  Pass
-        ``None`` for an air-filled coaxial line.
-    prop_dir : int or str
-        Direction of wave propagation (0/1/2 or 'x'/'y'/'z').
-    r_i : float
-        Inner conductor radius in drawing units.
-    r_o : float
-        Outer conductor inner radius in drawing units.
-    r_os : float
-        Outer conductor outer radius in drawing units.
-    excite : float, optional
-        Excitation amplitude of the transverse E-field profile.  Set to 0
-        (default) for a passive port.
-    FeedShift : float, optional
-        Distance in drawing units to shift the excitation from ``start``.
-    Feed_R : float, optional
-        Lumped port resistance.  Default is ``numpy.inf`` (open).  Only 0
-        (short/metal termination) and ``inf`` (open) are currently supported.
-    MeasPlaneShift : float, optional
-        Distance in drawing units from ``start`` to the measurement plane.
-        Default is the midpoint of the port.
-
-    See Also
-    --------
-    Port, MSLPort
     """
+    A coaxial line with three voltage and two current probes, from which the line
+    impedance and `beta`, the propagation constant in 1/m, are measured.
 
-    def __init__(self, CSX, port_nr, pec_prop, mat_prop, start, stop,
-                 prop_dir, r_i, r_o, r_os, excite=0, **kw):
-        super(CoaxialPort, self).__init__(CSX, port_nr=port_nr, start=start, stop=stop, excite=excite, **kw)
+    Create it with :meth:`openEMS.openEMS.AddCoaxialPort`, which also passes the
+    structure; the parameters are described there.
+    """
+    beta: 'ComplexArray'        # 1/m, propagation constant, set by CalcPort()
+    measplane_shift: float    # drawing units, from start
+
+
+    def _ReprArgs(self):
+        return [('prop_dir', 'xyz'[self.prop_ny]), ('r_i', self.r_i), ('r_o', self.r_o),
+                ('measplane_shift', self.measplane_shift)]
+
+    def __init__(self, CSX: ContinuousStructure, port_nr: int, pec_prop: CSProperties,
+                 mat_prop: Optional[CSProperties], start: 'Vec3', stop: 'Vec3',
+                 prop_dir: 'Direction', r_i: float, r_o: float, r_os: float,
+                 excite: float=0, *, FeedShift: float=0, MeasPlaneShift: Optional[float]=None,
+                 Feed_R: float=np.inf, priority: int=0, PortNamePrefix: str='',
+                 delay: float=0) -> None:
+        super(CoaxialPort, self).__init__(CSX, port_nr=port_nr, start=start, stop=stop, excite=excite,
+                                       priority=priority, PortNamePrefix=PortNamePrefix, delay=delay)
 
         self.prop_ny = CheckNyDir(prop_dir)
         self.ny_P    = (self.prop_ny + 1) % 3
         self.ny_PP   = (self.prop_ny + 2) % 3
         self.direction = np.sign(stop[self.prop_ny] - start[self.prop_ny])
         if self.direction == 0:
-            raise Exception('CoaxialPort: start and stop must differ in propagation direction')
+            raise ValueError('CoaxialPort {}: start and stop must differ in prop_dir={!r}'.format(port_nr, prop_dir))
 
         self.r_i = r_i
         self.r_o = r_o
 
-        feed_shift = kw.get('FeedShift', 0)
-        feed_R     = kw.get('Feed_R', np.inf)
-
         # Default measurement plane at midpoint
         measplane_pos = 0.5 * (start[self.prop_ny] + stop[self.prop_ny])
-        if 'MeasPlaneShift' in kw:
-            measplane_pos = start[self.prop_ny] + self.direction * kw['MeasPlaneShift']
+        if MeasPlaneShift is not None:
+            measplane_pos = start[self.prop_ny] + self.direction * MeasPlaneShift
 
         # Coaxial geometry
         pec_prop.AddCylinder(start, stop, r_i, priority=self.priority)
@@ -904,7 +1039,7 @@ class CoaxialPort(Port):
 
         # Snap measurement plane to mesh and extract 3 adjacent lines
         mesh       = CSX.GetGrid()
-        prop_lines = mesh.GetLines(self.prop_ny)
+        prop_lines = self._MeshLines(mesh, self.prop_ny)
         idx = np.argmin(np.abs(prop_lines - measplane_pos))
         idx = max(1, min(idx, len(prop_lines) - 2))
         meshlines = prop_lines[idx-1:idx+2]
@@ -953,7 +1088,7 @@ class CoaxialPort(Port):
 
         # Excitation: thin cylindrical shell with radial E-field weighting
         if excite != 0:
-            prop_feed_idx = np.argmin(np.abs(prop_lines - (start[self.prop_ny] + feed_shift*self.direction)))
+            prop_feed_idx = np.argmin(np.abs(prop_lines - (start[self.prop_ny] + FeedShift*self.direction)))
             min_cell = np.min(np.diff(prop_lines))
             ex_start = np.array(start, dtype=float)
             ex_start[self.prop_ny] = prop_lines[prop_feed_idx] - 0.01*min_cell
@@ -985,19 +1120,19 @@ class CoaxialPort(Port):
         term_start = np.array(start, dtype=float)
         term_stop  = np.array(stop,  dtype=float)
         term_stop[self.prop_ny] = term_start[self.prop_ny]
-        if feed_R == 0:
+        if Feed_R == 0:
             pec_prop.AddBox(term_start, term_stop, priority=self.priority)
             pec_prop.AddCylindricalShell(term_start, term_stop, 0.5*(r_i+r_o), r_o-r_i, priority=self.priority)
-        elif np.isinf(feed_R):
+        elif np.isinf(Feed_R):
             pass  # open termination
-        elif feed_R > 0:
+        elif Feed_R > 0:
             raise NotImplementedError('CoaxialPort: finite Feed_R > 0 is not yet supported; use Feed_R=0 or Feed_R=inf')
         else:
-            raise Exception('CoaxialPort: Feed_R <= 0 is not allowed')
+            raise ValueError('CoaxialPort {}: Feed_R must be 0 (a short) or inf (none), got {!r}'.format(port_nr, Feed_R))
 
-    def ReadUIData(self, sim_path, freq, signal_type='pulse'):
-        """ ReadUIData(sim_path, freq, signal_type='pulse')
-
+    def ReadUIData(self, sim_path: 'PathLike', freq: 'Frequencies',
+                   signal_type: 'SignalType'='pulse') -> None:
+        """
         As :meth:`Port.ReadUIData`, taking the total voltage and current from
         the probe at the measurement plane.
         """
@@ -1006,6 +1141,8 @@ class CoaxialPort(Port):
         self.ut_tot = self.u_data.ui_val[1]
 
         self.i_data = UI_data(self.I_filenames, sim_path, freq, signal_type)
+        self.u_time = self.u_data.ui_time[0]
+        self.i_time = self.i_data.ui_time[0]
         self.if_tot = 0.5 * (self.i_data.ui_f_val[0] + self.i_data.ui_f_val[1])
         self.it_tot = 0.5 * (self.i_data.ui_val[0]   + self.i_data.ui_val[1])
 
@@ -1022,39 +1159,29 @@ class CoaxialPort(Port):
 
 
 class StripLinePort(Port):
-    """Stripline transmission line port.
-
-    Creates the stripline metal, symmetric voltage probes (above and below the
-    strip toward the upper and lower ground planes), current probes spanning the
-    full strip width, and an optional symmetric excitation.
-
-    Parameters
-    ----------
-    metal_prop : CSProperties
-        Metal property for the stripline conductor.
-    prop_dir : int or str
-        Direction of wave propagation (0/1/2 or 'x'/'y'/'z').
-    exc_dir : int or str or (3,) array
-        E-field direction (must have exactly one non-zero component).
-    height : float
-        Distance from the strip to each ground plane, in drawing units.
-    excite : bool or float, optional
-        Set to True (or non-zero) to enable the port excitation.
-    FeedShift : float, optional
-        Excitation shift from ``start`` in drawing units.
-    Feed_R : float, optional
-        Lumped resistance in Ohms.  Default ``inf`` (open).
-    MeasPlaneShift : float, optional
-        Measurement plane distance from ``start`` in drawing units.
-
-    See Also
-    --------
-    Port, MSLPort, CPWPort
     """
+    A stripline with voltage probes to both ground planes and current probes around
+    the strip, from which the line impedance and `beta`, the propagation constant
+    in 1/m, are measured.
 
-    def __init__(self, CSX, port_nr, metal_prop, start, stop, prop_dir, exc_dir,
-                 height, excite=0, **kw):
-        super(StripLinePort, self).__init__(CSX, port_nr=port_nr, start=start, stop=stop, excite=excite, **kw)
+    Create it with :meth:`openEMS.openEMS.AddStripLinePort`, which also passes the
+    structure; the parameters are described there.
+    """
+    beta: 'ComplexArray'        # 1/m, propagation constant, set by CalcPort()
+    measplane_shift: float    # drawing units, from start
+
+
+    def _ReprArgs(self):
+        return [('prop_dir', 'xyz'[self.prop_ny]), ('exc_dir', 'xyz'[self.height_ny]),
+                ('measplane_shift', self.measplane_shift)]
+
+    def __init__(self, CSX: ContinuousStructure, port_nr: int, metal_prop: CSProperties,
+                 start: 'Vec3', stop: 'Vec3', prop_dir: 'Direction', exc_dir: 'Direction',
+                 height: float, excite: float=0, *, FeedShift: float=0,
+                 MeasPlaneShift: Optional[float]=None, Feed_R: float=np.inf, priority: int=0,
+                 PortNamePrefix: str='', delay: float=0) -> None:
+        super(StripLinePort, self).__init__(CSX, port_nr=port_nr, start=start, stop=stop, excite=excite,
+                                         priority=priority, PortNamePrefix=PortNamePrefix, delay=delay)
 
         self.prop_ny = CheckNyDir(prop_dir)
 
@@ -1068,14 +1195,12 @@ class StripLinePort(Port):
         self.width_ny = int(np.argmax(np.abs(np.cross(prop_vec, exc_vec))))
 
         if start[self.height_ny] != stop[self.height_ny]:
-            raise Exception('StripLinePort: start/stop in height direction must be equal')
+            raise ValueError('StripLinePort {}: the strip is flat, start and stop must be equal in its normal direction, '
+                             'got start={} stop={}'.format(port_nr, _format(self.start), _format(self.stop)))
 
         self.direction = np.sign(stop[self.prop_ny] - start[self.prop_ny])
         if self.direction == 0:
-            raise Exception('StripLinePort: start/stop in prop direction must differ')
-
-        feed_shift    = kw.get('FeedShift', 0)
-        feed_R        = kw.get('Feed_R', np.inf)
+            raise ValueError('StripLinePort {}: start and stop must differ in prop_dir={!r}'.format(port_nr, prop_dir))
 
         nstart = np.minimum(start, stop)
         nstop  = np.maximum(start, stop)
@@ -1086,11 +1211,11 @@ class StripLinePort(Port):
 
         # Measurement plane position
         measplane_pos = 0.5 * (nstart[self.prop_ny] + nstop[self.prop_ny])
-        if 'MeasPlaneShift' in kw:
-            measplane_pos = start[self.prop_ny] + self.direction * kw['MeasPlaneShift']
+        if MeasPlaneShift is not None:
+            measplane_pos = start[self.prop_ny] + self.direction * MeasPlaneShift
 
         mesh       = CSX.GetGrid()
-        prop_lines = mesh.GetLines(self.prop_ny)
+        prop_lines = self._MeshLines(mesh, self.prop_ny)
         idx = np.argmin(np.abs(prop_lines - measplane_pos))
         idx = max(1, min(idx, len(prop_lines) - 2))
         meshlines = prop_lines[idx-1:idx+2]
@@ -1103,7 +1228,7 @@ class StripLinePort(Port):
         self.I_delta = np.diff(i_pos)
 
         # Width center (nearest mesh line to strip center)
-        width_lines = mesh.GetLines(self.width_ny)
+        width_lines = self._MeshLines(mesh, self.width_ny)
         w_center = 0.5 * (nstart[self.width_ny] + nstop[self.width_ny])
         w_center_idx = np.argmin(np.abs(width_lines - w_center))
         SL_w2 = width_lines[w_center_idx]
@@ -1129,7 +1254,7 @@ class StripLinePort(Port):
                 self.port_props.append(u_probe)
 
         # Current probe boundaries: span full strip width, one cell above/below
-        height_lines = mesh.GetLines(self.height_ny)
+        height_lines = self._MeshLines(mesh, self.height_ny)
         h_idx = np.argmin(np.abs(height_lines - start[self.height_ny]))
         h_idx = max(2, min(h_idx, len(height_lines) - 3))
 
@@ -1160,7 +1285,7 @@ class StripLinePort(Port):
 
         # Excitation: two symmetric boxes (above/below strip) at feed position
         if excite != 0:
-            feed_idx = np.argmin(np.abs(prop_lines - (start[self.prop_ny] + feed_shift * self.direction)))
+            feed_idx = np.argmin(np.abs(prop_lines - (start[self.prop_ny] + FeedShift * self.direction)))
             ex_start = np.zeros(3)
             ex_start[self.prop_ny]   = prop_lines[feed_idx]
             ex_start[self.width_ny]  = nstart[self.width_ny]
@@ -1182,27 +1307,27 @@ class StripLinePort(Port):
         r_start = np.array(start, dtype=float)
         r_stop  = np.array(stop,  dtype=float)
         r_stop[self.prop_ny] = r_start[self.prop_ny]
-        if feed_R > 0 and not np.isinf(feed_R):
+        if Feed_R > 0 and not np.isinf(Feed_R):
             lumped = CSX.AddLumpedElement(self.lbl_temp.format('resist'),
-                                          ny=self.height_ny, R=2*feed_R)
+                                          ny=self.height_ny, R=2*Feed_R)
             lumped.AddBox(r_start, r_stop + height_vec,  priority=self.priority)
             lumped.AddBox(r_start, r_stop - height_vec,  priority=self.priority)
             self.port_props.append(lumped)
-        elif np.isinf(feed_R):
+        elif np.isinf(Feed_R):
             pass
-        elif feed_R == 0:
+        elif Feed_R == 0:
             metal_prop.AddBox(r_start, r_stop + height_vec, priority=self.priority)
             metal_prop.AddBox(r_start, r_stop - height_vec, priority=self.priority)
         else:
-            raise Exception('StripLinePort: Feed_R must be >= 0')
+            raise ValueError('StripLinePort {}: Feed_R must be 0 (a short), positive or inf (none), got {!r}'.format(port_nr, Feed_R))
 
-    def ReadUIData(self, sim_path, freq, signal_type='pulse'):
-        """ ReadUIData(sim_path, freq, signal_type='pulse')
-
+    def ReadUIData(self, sim_path: 'PathLike', freq: 'Frequencies',
+                   signal_type: 'SignalType'='pulse') -> None:
+        """
         As :meth:`Port.ReadUIData`, taking the total voltage and current from
         the probe at the measurement plane.
         """
-        all_u = UI_data(self.U_filenames, sim_path, freq, signal_type)
+        all_u = self.u_data = UI_data(self.U_filenames, sim_path, freq, signal_type)
 
         # Sum paired (upper+lower) probes at each of the three positions
         uf_A = all_u.ui_f_val[0] + all_u.ui_f_val[1]
@@ -1214,6 +1339,8 @@ class StripLinePort(Port):
         self.ut_tot = ut_B
 
         self.i_data = UI_data(self.I_filenames, sim_path, freq, signal_type)
+        self.u_time = self.u_data.ui_time[0]
+        self.i_time = self.i_data.ui_time[0]
         self.if_tot = 0.5 * (self.i_data.ui_f_val[0] + self.i_data.ui_f_val[1])
         self.it_tot = 0.5 * (self.i_data.ui_val[0]   + self.i_data.ui_val[1])
 
@@ -1230,40 +1357,29 @@ class StripLinePort(Port):
 
 
 class CPWPort(Port):
-    """Coplanar waveguide (CPW) port.
-
-    Creates the CPW metal, gap-spanning voltage probes (left and right gaps),
-    current probes, and an optional symmetric excitation across the two gaps.
-
-    Parameters
-    ----------
-    metal_prop : CSProperties
-        Metal property for the CPW conductor.
-    prop_dir : int or str
-        Direction of wave propagation (0/1/2 or 'x'/'y'/'z').
-    exc_dir : int or str
-        E-field direction across the gaps (0/1/2 or 'x'/'y'/'z'), i.e. the
-        width direction of the CPW. The CPW plane is normal to the cross
-        product of ``prop_dir`` and ``exc_dir``.
-    gap_width : float
-        Width of each CPW gap in drawing units.
-    excite : bool or float, optional
-        Enable port excitation.
-    FeedShift : float, optional
-        Excitation shift from ``start``.
-    Feed_R : float, optional
-        Lumped resistance in Ohms (applied to each gap as 2*R).
-    MeasPlaneShift : float, optional
-        Measurement plane distance from ``start``.
-
-    See Also
-    --------
-    Port, MSLPort, StripLinePort
     """
+    A coplanar waveguide with voltage probes across both gaps and current probes,
+    from which the line impedance and `beta`, the propagation constant in 1/m, are
+    measured. The CPW lies in the plane normal to ``prop_dir x exc_dir``.
 
-    def __init__(self, CSX, port_nr, metal_prop, start, stop, prop_dir, exc_dir,
-                 gap_width, excite=0, **kw):
-        super(CPWPort, self).__init__(CSX, port_nr=port_nr, start=start, stop=stop, excite=excite, **kw)
+    Create it with :meth:`openEMS.openEMS.AddCPWPort`, which also passes the
+    structure; the parameters are described there.
+    """
+    beta: 'ComplexArray'        # 1/m, propagation constant, set by CalcPort()
+    measplane_shift: float    # drawing units, from start
+
+
+    def _ReprArgs(self):
+        return [('prop_dir', 'xyz'[self.prop_ny]), ('exc_dir', 'xyz'[self.width_ny]),
+                ('measplane_shift', self.measplane_shift)]
+
+    def __init__(self, CSX: ContinuousStructure, port_nr: int, metal_prop: CSProperties,
+                 start: 'Vec3', stop: 'Vec3', prop_dir: 'Direction', exc_dir: 'Direction',
+                 gap_width: float, excite: float=0, *, FeedShift: float=0,
+                 MeasPlaneShift: Optional[float]=None, Feed_R: float=np.inf, priority: int=0,
+                 PortNamePrefix: str='', delay: float=0) -> None:
+        super(CPWPort, self).__init__(CSX, port_nr=port_nr, start=start, stop=stop, excite=excite,
+                                   priority=priority, PortNamePrefix=PortNamePrefix, delay=delay)
 
         self.prop_ny = CheckNyDir(prop_dir)
 
@@ -1271,18 +1387,16 @@ class CPWPort(Port):
         # (normal of the CPW plane) = cross product, as in AddCPWPort.m
         self.width_ny = CheckNyDir(exc_dir)
         if self.width_ny == self.prop_ny:
-            raise Exception('CPWPort: exc_dir must differ from prop_dir')
+            raise ValueError('CPWPort {}: exc_dir={!r} must differ from prop_dir={!r}'.format(port_nr, exc_dir, prop_dir))
         self.height_ny = 3 - self.prop_ny - self.width_ny
 
         if start[self.height_ny] != stop[self.height_ny]:
-            raise Exception('CPWPort: start/stop in height direction must be equal')
+            raise ValueError('CPWPort {}: the strip is flat, start and stop must be equal in its normal direction, '
+                             'got start={} stop={}'.format(port_nr, _format(self.start), _format(self.stop)))
 
         self.direction = np.sign(stop[self.prop_ny] - start[self.prop_ny])
         if self.direction == 0:
-            raise Exception('CPWPort: start/stop in prop direction must differ')
-
-        feed_shift = kw.get('FeedShift', 0)
-        feed_R     = kw.get('Feed_R', np.inf)
+            raise ValueError('CPWPort {}: start and stop must differ in prop_dir={!r}'.format(port_nr, prop_dir))
 
         nstart = np.minimum(start, stop)
         nstop  = np.maximum(start, stop)
@@ -1293,11 +1407,11 @@ class CPWPort(Port):
 
         # Measurement plane
         measplane_pos = 0.5 * (nstart[self.prop_ny] + nstop[self.prop_ny])
-        if 'MeasPlaneShift' in kw:
-            measplane_pos = start[self.prop_ny] + self.direction * kw['MeasPlaneShift']
+        if MeasPlaneShift is not None:
+            measplane_pos = start[self.prop_ny] + self.direction * MeasPlaneShift
 
         mesh       = CSX.GetGrid()
-        prop_lines = mesh.GetLines(self.prop_ny)
+        prop_lines = self._MeshLines(mesh, self.prop_ny)
         idx = np.argmin(np.abs(prop_lines - measplane_pos))
         idx = max(1, min(idx, len(prop_lines) - 2))
         meshlines = prop_lines[idx-1:idx+2]
@@ -1336,8 +1450,8 @@ class CPWPort(Port):
                 self.port_props.append(u_probe)
 
         # Current probes: span CPW + gaps width, one cell in height
-        height_lines = mesh.GetLines(self.height_ny)
-        width_lines  = mesh.GetLines(self.width_ny)
+        height_lines = self._MeshLines(mesh, self.height_ny)
+        width_lines  = self._MeshLines(mesh, self.width_ny)
         h_idx = np.argmin(np.abs(height_lines - start[self.height_ny]))
         h_idx = max(2, min(h_idx, len(height_lines) - 3))
 
@@ -1368,7 +1482,7 @@ class CPWPort(Port):
 
         # Excitation: two gap boxes, E-field in the width (gap) direction
         if excite != 0:
-            feed_idx = np.argmin(np.abs(prop_lines - (start[self.prop_ny] + feed_shift * self.direction)))
+            feed_idx = np.argmin(np.abs(prop_lines - (start[self.prop_ny] + FeedShift * self.direction)))
             ex_pt = np.zeros(3)
             ex_pt[self.prop_ny]   = prop_lines[feed_idx]
             ex_pt[self.width_ny]  = w_center
@@ -1388,27 +1502,27 @@ class CPWPort(Port):
         r_pt[self.prop_ny]   = start[self.prop_ny]
         r_pt[self.width_ny]  = w_center
         r_pt[self.height_ny] = start[self.height_ny]
-        if feed_R > 0 and not np.isinf(feed_R):
+        if Feed_R > 0 and not np.isinf(Feed_R):
             lumped = CSX.AddLumpedElement(self.lbl_temp.format('resist'),
-                                          ny=self.width_ny, R=2*feed_R)
+                                          ny=self.width_ny, R=2*Feed_R)
             for sign in [-1, +1]:
                 lumped.AddBox(r_pt + sign*w_add_start, r_pt + sign*w_add_stop, priority=self.priority)
             self.port_props.append(lumped)
-        elif np.isinf(feed_R):
+        elif np.isinf(Feed_R):
             pass
-        elif feed_R == 0:
+        elif Feed_R == 0:
             for sign in [-1, +1]:
                 metal_prop.AddBox(r_pt + sign*w_add_start, r_pt + sign*w_add_stop, priority=self.priority)
         else:
-            raise Exception('CPWPort: Feed_R must be >= 0')
+            raise ValueError('CPWPort {}: Feed_R must be 0 (a short), positive or inf (none), got {!r}'.format(port_nr, Feed_R))
 
-    def ReadUIData(self, sim_path, freq, signal_type='pulse'):
-        """ ReadUIData(sim_path, freq, signal_type='pulse')
-
+    def ReadUIData(self, sim_path: 'PathLike', freq: 'Frequencies',
+                   signal_type: 'SignalType'='pulse') -> None:
+        """
         As :meth:`Port.ReadUIData`, taking the total voltage and current from
         the probe at the measurement plane.
         """
-        all_u = UI_data(self.U_filenames, sim_path, freq, signal_type)
+        all_u = self.u_data = UI_data(self.U_filenames, sim_path, freq, signal_type)
 
         # Sum paired (left+right gap) probes at each of the three positions
         uf_A = all_u.ui_f_val[0] + all_u.ui_f_val[1]
@@ -1420,6 +1534,8 @@ class CPWPort(Port):
         self.ut_tot = ut_B
 
         self.i_data = UI_data(self.I_filenames, sim_path, freq, signal_type)
+        self.u_time = self.u_data.ui_time[0]
+        self.i_time = self.i_data.ui_time[0]
         self.if_tot = 0.5 * (self.i_data.ui_f_val[0] + self.i_data.ui_f_val[1])
         self.it_tot = 0.5 * (self.i_data.ui_val[0]   + self.i_data.ui_val[1])
 
@@ -1436,33 +1552,30 @@ class CPWPort(Port):
 
 
 class CurvePort(Port):
-    """One-dimensional curve-based lumped port.
+    """
+    A lumped port on a single mesh edge, connected to two points by thin metal
+    wires.
 
-    Creates a single-cell lumped port aligned with the nearest mesh edge.
-    When ``start`` and ``stop`` span more than one mesh cell, PEC curves are
-    added to connect the user coordinates to the one-cell port location at the
-    midpoint.
-
-    Parameters
-    ----------
-    R : float
-        Port reference impedance in Ohms.
-    excite : bool or float, optional
-        Enable port excitation.
-
-    See Also
-    --------
-    Port, LumpedPort
+    Create it with :meth:`openEMS.openEMS.AddCurvePort`, which also passes the
+    structure; the parameters are described there.
     """
 
-    def __init__(self, CSX, port_nr, R, start, stop, excite=0, **kw):
-        super(CurvePort, self).__init__(CSX, port_nr=port_nr, start=start, stop=stop, excite=excite, **kw)
+    def _ReprArgs(self):
+        return [('R', self.R)]
+
+    def __init__(self, CSX: ContinuousStructure, port_nr: int, R: float, start: 'Vec3',
+                 stop: 'Vec3', excite: float=0, *, priority: int=0, PortNamePrefix: str='',
+                 delay: float=0) -> None:
+        super(CurvePort, self).__init__(CSX, port_nr=port_nr, start=start, stop=stop, excite=excite,
+                                        priority=priority, PortNamePrefix=PortNamePrefix, delay=delay)
+        if not R >= 0:
+            raise ValueError('CurvePort {}: R must be 0 (a short) or positive, in ohm, got {!r}'.format(port_nr, R))
         self.R     = R
         self.Z_ref = R
 
         mesh  = CSX.GetGrid()
         unit  = mesh.GetDeltaUnit()
-        lines = [mesh.GetLines(n) for n in range(3)]
+        lines = [self._MeshLines(mesh, n) for n in range(3)]
 
         # Find dominant direction
         delta = np.abs(self.stop - self.start)
@@ -1561,16 +1674,17 @@ class CurvePort(Port):
             exc.AddBox(edge_start, edge_stop, priority=self.priority)
             self.port_props.append(exc)
 
-    def CalcPort(self, sim_path, freq, ref_impedance=None, ref_plane_shift=None, signal_type='pulse'):
-        """ CalcPort(sim_path, freq, ref_impedance=None, ref_plane_shift=None, signal_type='pulse')
-
-        As :meth:`Port.CalcPort`, with the reference impedance defaulting to
-        the port resistance `R`. A curve port has no reference plane to move,
-        so `ref_plane_shift` is ignored.
+    def CalcPort(self, sim_path: 'PathLike', freq: 'Frequencies',
+                 ref_impedance: 'Impedance | None'=None, ref_plane_shift: Optional[float]=None,
+                 signal_type: 'SignalType'='pulse') -> None:
+        """
+        As :meth:`Port.CalcPort`, the reference impedance being the port resistance `R`
+        by default. A curve port has no reference plane to move, `ref_plane_shift` is
+        ignored.
         """
         if ref_impedance is None:
             self.Z_ref = self.R
         if ref_plane_shift is not None:
-            Warning('CurvePort does not support a reference plane shift; ignoring')
+            warnings.warn('CurvePort does not support a reference plane shift, ignoring it', stacklevel=2)
         super(CurvePort, self).CalcPort(sim_path, freq, ref_impedance, None, signal_type)
 

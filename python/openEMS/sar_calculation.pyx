@@ -1,4 +1,5 @@
 # -*- coding: utf-8 -*-
+# cython: language_level=3, embedsignature=True, embedsignature.format=python, annotation_typing=False
 #
 # Copyright (C) 2025 Thorsten Liebig (Thorsten.Liebig@gmx.de)
 #
@@ -20,47 +21,64 @@ cimport openEMS.sar_calculation
 import os
 
 cdef class SAR_Calculation:
-    """SAR averaging and calculation.
-
-    Keyword arguments accepted by the constructor (all optional):
-
-    mass : float
-        Averaging mass in grams (0 = local SAR, default 0).
-    method : str
-        Spatial averaging method: 'SIMPLE' (default), 'IEEE_C95_3', or
-        'IEEE_62704'. All three average over a cubical mass; see
-        :meth:`SetAveragingMethod`. Has no effect when `mass` is 0.
-    verbose : int
-        Debug verbosity level.
-    autoRange : float
-        Restrict the calculation to the cells within this many dB of the
-        peak local SAR.
-    EnableCubeStats : bool
-        Record per-cube averaging statistics in the output file.
     """
-    def __cinit__(self, **kw):
+    The specific absorption rate (SAR), local or averaged over a mass, from a raw
+    SAR dump of a simulation (CSXCAD ``AddDump`` with `dump_type` 29, and
+    ``openEMS(CellConstantMaterial=True)``).
+
+    Parameters
+    ----------
+    mass : float, optional
+        Averaging mass in grams, default 0: local SAR.
+    method : {'SIMPLE', 'IEEE_C95_3', 'IEEE_62704'}, optional
+        Spatial averaging method, default 'SIMPLE', see
+        :meth:`SetAveragingMethod`. No effect with `mass` 0.
+    verbose : int, optional
+        Verbosity, default 0; `debug` is another name for it.
+    autoRange : float, optional
+        Only the cells within this many dB of the peak local SAR.
+    EnableCubeStats : bool, optional
+        Store how each averaging cube was found in the result file.
+
+    Examples
+    --------
+    .. code-block:: python
+
+        sar = SAR_Calculation(mass=1, method='IEEE_62704')
+        sar.CalcFromHDF5(os.path.join(sim_path, 'SAR_raw.h5'),
+                         os.path.join(sim_path, 'SAR_1g.h5'))
+        values, mesh, data = readSAR(os.path.join(sim_path, 'SAR_1g.h5'))   # W/kg
+    """
+    def __cinit__(self, *args, **kw):
         self.thisptr = new _SAR_Calculation()
-        for k, v in kw.items():
-            if k == 'mass':
-                self.SetAveragingMass(v)
-            elif k=='method':
-                self.SetAveragingMethod(v)
-            elif k=='verbose':
-                self.SetDebugLevel(int(v))
-            elif k=='debug':
-                self.SetDebugLevel(int(v))
-            elif k=='autoRange':
-                self.EnableAutoRange(float(v))
-            elif k=='EnableCubeStats':
-                if v:
-                    self.EnableCubeStats()
-            else:
-                raise Exception('Unknown keyword argument: "{}"'.format(k))
+        # the arguments of a subclass count even if it does not pass them on to
+        # __init__(), which checks them
+        SAR_Calculation.__init__(self, **{name: kw[name] for name in (
+            'mass', 'method', 'verbose', 'debug', 'autoRange', 'EnableCubeStats') if name in kw})
+
+    def __init__(self, *, mass: float | None=None, method: str | None=None,
+                 verbose: int | None=None, debug: int | None=None, autoRange: float | None=None,
+                 EnableCubeStats: bool | int=False) -> None:
+        """
+        Create a SAR calculation; the arguments are described at :class:`SAR_Calculation`.
+        """
+        if mass is not None:
+            self.SetAveragingMass(mass)
+        if method is not None and not self.SetAveragingMethod(method):
+            raise ValueError("SAR_Calculation: method must be 'SIMPLE', 'IEEE_C95_3' or 'IEEE_62704', "
+                             "got {!r}".format(method))
+        for level in (verbose, debug):   # two names for the same
+            if level is not None:
+                self.SetDebugLevel(int(level))
+        if autoRange is not None:
+            self.EnableAutoRange(float(autoRange))
+        if EnableCubeStats:
+            self.EnableCubeStats()
 
     def __dealloc__(self):
         del self.thisptr
 
-    def SetDebugLevel(self, level):
+    def SetDebugLevel(self, level: int) -> None:
         """Set the verbosity of the calculation.
 
         Parameters
@@ -71,7 +89,7 @@ cdef class SAR_Calculation:
         """
         self.thisptr.SetDebugLevel(level)
 
-    def EnableProgress(self, enable):
+    def EnableProgress(self, enable: bool | int) -> None:
         """Enable or disable the progress indicator during averaging.
 
         Parameters
@@ -82,11 +100,11 @@ cdef class SAR_Calculation:
         """
         self.thisptr.EnableProgress(enable)
 
-    def SetAveragingMass(self, mass):
+    def SetAveragingMass(self, mass: float) -> None:
         """Set averaging mass in grams (0 = local SAR)."""
         self.thisptr.SetAveragingMass(float(mass)/1000)
 
-    def SetAveragingMethod(self, method, silent=True):
+    def SetAveragingMethod(self, method: str, silent: bool | int=True) -> bool:
         """Set the spatial averaging method.
 
         All three methods perform a real cubical mass averaging: a cube is
@@ -133,7 +151,7 @@ cdef class SAR_Calculation:
         """
         return self.thisptr.SetAveragingMethod(method.encode('UTF-8'), silent)
 
-    def EnableAutoRange(self, dBmax):
+    def EnableAutoRange(self, dBmax: float) -> None:
         """Restrict the calculation to the region around the peak.
 
         Only the cells whose local SAR is within `dBmax` dB of the peak local
@@ -159,7 +177,7 @@ cdef class SAR_Calculation:
         """
         self.thisptr.EnableAutoRange(float(dBmax))
 
-    def EnableCubeStats(self):
+    def EnableCubeStats(self) -> None:
         """Record per-cell averaging cube statistics in the output file.
 
         This exposes how the averaging cube was found for every cell and is
@@ -197,12 +215,30 @@ cdef class SAR_Calculation:
         """
         self.thisptr.EnableCubeStats()
 
-    def CalcFromHDF5(self, h5_fn, out_name, export_cube_stats=False, numThreads=0):
-        """Read raw field data from h5_fn, run the SAR calculation, and write
-        results to out_name. Returns True on success.
-        numThreads=0 uses all available hardware threads."""
+    def CalcFromHDF5(self, h5_fn: str, out_name: str, export_cube_stats: bool | int=False,
+                     numThreads: int=0) -> bool:
+        """
+        Calculate the SAR from a raw SAR dump and write it to a file, which
+        :func:`openEMS.sar_utils.readSAR` reads.
+
+        Parameters
+        ----------
+        h5_fn : str
+            The raw SAR dump of the simulation.
+        out_name : str
+            Result file to write.
+        export_cube_stats : bool, optional
+            As :meth:`EnableCubeStats`, default False.
+        numThreads : int, optional
+            Number of threads, default 0: all.
+
+        Returns
+        -------
+        bool
+            True on success.
+        """
         if not os.path.exists(h5_fn):
-            raise Exception('File "{}" does not exist'.format(h5_fn))
+            raise FileNotFoundError('File "{}" does not exist'.format(h5_fn))
         cdef string in_fn = h5_fn.encode('UTF-8')
         cdef string out_fn = out_name.encode('UTF-8')
         cdef unsigned int c_numThreads = numThreads

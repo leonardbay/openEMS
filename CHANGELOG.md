@@ -77,6 +77,20 @@ to what a user notices, in a few lines; the details belong in the commit.
   loss. They have the loss of their surface now and are meshed like seamless
   metal: the results of such models change.
 - The Python bindings need Python 3.6 or newer (was 3.4).
+- Python: the keyword arguments are named in the signatures. A misspelled or
+  unused one, e.g. `AddMSLPort(..., FeedShfit=10)`, raises a `TypeError`
+  instead of being ignored, and `openEMS()` takes keywords only. So does a
+  keyword that `CreateNF2FFBox()` handed on to its dumps, e.g. `color`.
+- Python: type hints for editors and type checkers. Reading a port result
+  before `CalcPort()` says so. The package ships the type information
+  (`py.typed`).
+- Python: the docstrings give units, defaults, allowed values and examples,
+  and `help(openEMS)` explains how a script is put together.
+- Python: printing the solver, a port or a far field object shows its settings.
+- Python: wrong arguments raise `ValueError`, `TypeError` or `RuntimeError` with
+  the argument and value named, instead of a plain `Exception`. A negative
+  resistance of a port is rejected.
+- Building the Python bindings needs Cython 3.0 or newer, like CSXCAD.
 - The Python module refuses to import next to a self-contained CSXCAD (the
   wheel from PyPI) and says how to install CSXCAD instead: openEMS is built
   against an installed CSXCAD library, and the two would not mix.
@@ -121,9 +135,36 @@ to what a user notices, in a few lines; the details belong in the commit.
 - Python: `AddEdges2Grid()` warns about primitives it adds no mesh lines for,
   i.e. everything but boxes and points, and those with a transform.
 - Python: `Run()` rejects abbreviated option names, e.g. `verbos=1`.
+- Python: `Run()` creates `sim_path` with its missing parent folders.
+- Python: solver, far field and SAR settings that were silently ignored or
+  replaced, e.g. `TimeStepFactor=2`, `EndCriteria=-40` or an unknown SAR
+  `method`, raise a `ValueError`. An over sampling of 0 and a sine of 0 Hz
+  ended the interpreter.
 
 ### Fixed
 
+- Python: `CalcPort()` with both `ref_impedance` and `ref_plane_shift` moved the
+  reference plane with the wrong line impedance, which gave wrong S-parameters,
+  e.g. in the CRLH extraction tutorial.
+- Python: a numpy number as port resistance or reference impedance left the
+  port without `ut_inc`, `ut_ref`, `it_inc` and `it_ref`.
+- Python: coaxial, stripline and CPW ports had no `u_time` and `i_time`, unlike
+  the other ports.
+- Matlab/Octave: `'RefPlaneShift'` of a waveguide port ended in an error.
+- Python: a second `CalcPort()` with a complex reference impedance kept
+  `ut_inc`, `ut_ref`, `it_inc` and `it_ref` of the call before.
+- Python: a curve port ignored `ref_plane_shift` without the warning it meant to
+  give.
+- `SetCustomExcite()` ignored `fmax`: probes and dumps were sampled for `f0`.
+- A Dirac or step excitation lost its maximum frequency in the setup: a second
+  `Run()` of the same object fitted conducting sheets for 0 Hz.
+- Python: `HDF5Dump` called every frequency domain field dump `(TD)`.
+- Python: `automesh.mesh_combine()`, also behind the `mesh` argument of the
+  mesh hints, added mesh lines given as numpy arrays element by element, and
+  sorted with `sort=False`.
+- The PML absorbed a Debye material as if it had no poles: a circuit board
+  laminate running into it reflected about -35 dB, a stronger pole up to
+  -20 dB. It now reflects as little as a material without dispersion.
 - Conducting sheets inside the sub-grid of a cylindrical multi-grid could be
   without loss, by chance.
 - A conducting sheet across the first alpha line of a closed cylindrical mesh
@@ -134,6 +175,11 @@ to what a user notices, in a few lines; the details belong in the commit.
   a PMC wall, mostly at the upper end of the mesh, gave wrong fields, up to more
   than 100 % off: the wall did not work next to them. The same for a hard
   magnetic source (`exc_type=3`) next to one.
+- A conducting sheet was metal without loss in its first cell at a lower wall of
+  the mesh, beside a Mur boundary, and where a PML was left out because the mesh
+  has too few lines.
+- A conducting sheet had too much resistance in r near the axis of a
+  cylindrical mesh.
 - A conducting sheet with other metal on it had too much resistance in the
   cells beside that metal.
 - Lumped elements inside a lossy or dispersive material or on a conducting
@@ -186,6 +232,7 @@ to what a user notices, in a few lines; the details belong in the commit.
   r=0 by a factor of 4, and with them its total mass and power.
 - `Write2XML()` crashed when no excitation or no structure was set.
 - A delayed excitation injected its first sample before the delay.
+- `ReadUI`, and with it `calcPort`, failed in MATLAB to read the probe files.
 - Lumped RLC elements (series, or parallel with an L and no C) could turn the
   fields into NaN at random with any excitation but the Gaussian pulse (#255).
 - A series lumped RLC element in small mesh cells, e.g. a decoupling capacitor on

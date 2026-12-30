@@ -1,18 +1,52 @@
 # -*- coding: utf-8 -*-
 """
-Created on Sun Feb 19 20:29:25 2017
-
-@author: thorsten
+Mesh lines from the geometry, see
+:meth:`openEMS.openEMS.AddEdges2Grid`.
 """
 
 import warnings
 import numpy as np
 
+from typing import TYPE_CHECKING, Optional, Sequence
+
+from CSXCAD.CSRectGrid import CSRectGrid
+
+if TYPE_CHECKING:
+    from openEMS._types import Lines, MeshHint
+
 from CSXCAD import CSPrimitives
 from CSXCAD.Utilities import CheckNyDir, GetMultiDirs
 from openEMS.physical_constants import C0
 
-def mesh_combine(mesh1, mesh2, sort=True):
+def _MultiDirs(dirs):
+    ny = GetMultiDirs(dirs)
+    if ny is None:
+        raise ValueError("directions must be 'x', 'y', 'z', a combination like 'xy' or 'all', got {!r}".format(dirs))
+    return ny
+
+def mesh_combine(mesh1: 'Sequence[Optional[Lines]]', mesh2: 'Sequence[Optional[Lines]]',
+                 sort: bool=True) -> 'MeshHint':
+    """
+    Join two sets of mesh hints.
+
+    Parameters
+    ----------
+    mesh1, mesh2 : list of 3
+        Per direction a sequence of lines, or None.
+    sort : bool, optional
+        Sort the joined lines, default True.
+
+    Returns
+    -------
+    list of 3
+        Per direction the lines of both, None if both are None.
+
+    Examples
+    --------
+    >>> from openEMS.automesh import mesh_combine
+    >>> mesh_combine([[3, 1], None, None], [[2], [0], None])
+    [[1, 2, 3], [0], None]
+    """
     mesh = [None, None, None]
     for ny in range(3):
         if mesh1[ny] is None and mesh2[ny] is None:
@@ -22,7 +56,10 @@ def mesh_combine(mesh1, mesh2, sort=True):
         elif mesh2[ny] is None:
             mesh[ny] = mesh1[ny]
         else:
-            mesh[ny] = list(sorted(mesh1[ny] + mesh2[ny]))
+            # not with +, which adds numpy arrays element by element
+            mesh[ny] = list(mesh1[ny]) + list(mesh2[ny])
+            if sort:
+                mesh[ny].sort()
     return mesh
 
 def _has_transform(primitive):
@@ -33,7 +70,30 @@ def _has_transform(primitive):
         return True
     return False
 
-def mesh_hint_from_primitive(primitive, dirs, **kw):
+def mesh_hint_from_primitive(primitive: CSPrimitives.CSPrimitives, dirs: str, *,
+                             metal_edge_res: Optional[float]=None, up_dir: bool=True,
+                             down_dir: bool=True,
+                             mesh: 'Sequence[Optional[Lines]] | None'=None) -> 'MeshHint | None':
+    """
+    Mesh hints for a primitive, see :func:`mesh_hint_from_box` and
+    :func:`mesh_hint_from_point`.
+
+    Parameters
+    ----------
+    primitive : CSXCAD primitive
+        A box or a point. Others, and ones with a transformation, give a warning
+        and no hint.
+    dirs : str
+        'x', 'y', 'z', a combination like 'xy', or 'all'.
+    metal_edge_res, up_dir, down_dir, mesh : optional
+        See :func:`mesh_hint_from_box`; the first three do not apply to a point.
+
+    Returns
+    -------
+    list of 3 or None
+        Per direction the mesh lines in drawing units, or None for a direction
+        without any. Add them with ``grid.AddLine(n, hint[n])``.
+    """
     if primitive.GetType() not in (CSPrimitives.PrimitiveType.POINT, CSPrimitives.PrimitiveType.BOX):
         warnings.warn('no mesh lines for a {} (property "{}"), only for boxes and points'.format(
             primitive.GetTypeName(), primitive.GetProperty().GetName()), stacklevel=2)
@@ -41,45 +101,67 @@ def mesh_hint_from_primitive(primitive, dirs, **kw):
     if _has_transform(primitive):
         return None
     if primitive.GetType() == CSPrimitives.PrimitiveType.POINT:
-        return mesh_hint_from_point(primitive, dirs, **kw)
-    return mesh_hint_from_box(primitive, dirs, **kw)
+        return mesh_hint_from_point(primitive, dirs, mesh=mesh)
+    return mesh_hint_from_box(primitive, dirs, metal_edge_res=metal_edge_res,
+                              up_dir=up_dir, down_dir=down_dir, mesh=mesh)
 
-def mesh_hint_from_point(point, dirs, **kw):
-    """ mesh_hint_from_point(point, dirs)
+def mesh_hint_from_point(point: CSPrimitives.CSPrimPoint, dirs: str, *,
+                         mesh: 'Sequence[Optional[Lines]] | None'=None) -> 'MeshHint | None':
+    """
+    The mesh lines through a point.
 
-    Get a grid hint for the coordinates of the point.
+    Parameters
+    ----------
+    point : CSXCAD.CSPrimitives.CSPrimPoint
+        The point.
+    dirs : str
+        'x', 'y', 'z', a combination like 'xy', or 'all'.
+    mesh : list of 3, optional
+        Further hints to join with these.
 
-    :param dirs: str -- 'x','y','z' or 'xy', 'yz' or 'xyz' or 'all'
-    :param mesh: combine mesh hint to existing mesh
-    :returns: (3,) list of mesh hints
+    Returns
+    -------
+    list of 3 or None
+        Per direction the mesh lines in drawing units, or None for a direction
+        without any. Add them with ``grid.AddLine(n, hint[n])``.
     """
     if _has_transform(point):
         return None
     hint = [None, None, None]
     coord = point.GetCoord()
-    for ny in GetMultiDirs(dirs):
+    for ny in _MultiDirs(dirs):
         hint[ny] = [coord[ny],]
-    if 'mesh' in kw:
-        return mesh_combine(hint, kw['mesh'])
+    if mesh is not None:
+        return mesh_combine(hint, mesh)
     return hint
 
-def mesh_hint_from_box(box, dirs, **kw):
-    """ mesh_hint_from_box(box, dirs, metal_edge_res=None, **kw)
-
-    Get a grid hint for the edges of the given box with an an optional 2D metal
-    edge resolution.
-
-    :param dirs: str -- 'x','y','z' or 'xy', 'yz' or 'xyz' or 'all'
-    :param metal_edge_res: float -- 2D flat edge resolution
-    :param up_dir: bool -- Enable upper edge
-    :param down_dir: bool -- Enable lower edge
-    :param mesh: combine mesh hint to existing mesh
-    :returns: (3,) list of mesh hints
+def mesh_hint_from_box(box: CSPrimitives.CSPrimBox, dirs: str, *, metal_edge_res: Optional[float]=None,
+                       up_dir: bool=True, down_dir: bool=True,
+                       mesh: 'Sequence[Optional[Lines]] | None'=None) -> 'MeshHint | None':
     """
-    metal_edge_res = kw.get('metal_edge_res', None)
-    up_dir   = kw.get('up_dir'  , True)
-    down_dir = kw.get('down_dir', True)
+    The mesh lines at the edges of a box.
 
+    Parameters
+    ----------
+    box : CSXCAD.CSPrimitives.CSPrimBox
+        The box.
+    dirs : str
+        'x', 'y', 'z', a combination like 'xy', or 'all'.
+    metal_edge_res : float, optional
+        Resolution at the edge of flat metal, in drawing units: two lines per edge,
+        a third of it inside and two thirds outside the box, instead of one line on
+        the edge. Only in the directions in which the box is wider than it.
+    up_dir, down_dir : bool, optional
+        Lines at the upper and at the lower edges, both by default.
+    mesh : list of 3, optional
+        Further hints to join with these.
+
+    Returns
+    -------
+    list of 3 or None
+        Per direction the mesh lines in drawing units, or None for a direction
+        without any. Add them with ``grid.AddLine(n, hint[n])``.
+    """
     if metal_edge_res is None:
         mer = 0
     else:
@@ -89,7 +171,7 @@ def mesh_hint_from_box(box, dirs, **kw):
     hint = [None, None, None]
     start = np.fmin(box.GetStart(), box.GetStop())
     stop  = np.fmax(box.GetStart(), box.GetStop())
-    for ny in GetMultiDirs(dirs):
+    for ny in _MultiDirs(dirs):
         hint[ny] = []
         if metal_edge_res is not None and stop[ny]-start[ny]>metal_edge_res:
             if down_dir:
@@ -105,17 +187,24 @@ def mesh_hint_from_box(box, dirs, **kw):
                 hint[ny].append(stop[ny])
         else:
             hint[ny].append(start[ny])
-    if 'mesh' in kw:
-        return mesh_combine(hint, kw['mesh'])
+    if mesh is not None:
+        return mesh_combine(hint, mesh)
     return hint
 
-def mesh_estimate_cfl_timestep(mesh):
-    """ mesh_estimate_cfl_timestep(mesh)
+def mesh_estimate_cfl_timestep(mesh: CSRectGrid) -> float:
+    """
+    The CFL timestep limit of a mesh in vacuum, from the smallest cell per
+    direction.
 
-    Estimate the maximum CFL time step of the given mesh needed to ensure numerical stability,
-    assuming propagation in pure vacuum.
+    Parameters
+    ----------
+    mesh : CSXCAD.CSRectGrid.CSRectGrid
+        A Cartesian mesh with lines in all three directions.
 
-    :returns: the maximum CFL time step, in seconds
+    Returns
+    -------
+    float
+        Timestep in s. openEMS computes its own, which is usually not smaller.
     """
     invMinDiff = [None, None, None]
     for ny in range(3):

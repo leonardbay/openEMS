@@ -32,6 +32,7 @@ Excitation::Excitation()
 	m_f0 = 0;
 	m_fc = 0;
 	m_GaussDCFree = false;
+	m_user_f_max = 0;
 
 	this->Reset(0);
 
@@ -81,6 +82,7 @@ void Excitation::SetupDiracPulse(double fmax)
 	m_Excit_Type = Excitation::DiracPulse;
 	m_SignalPeriod = 0;
 	m_f_max = fmax;
+	m_user_f_max = fmax;
 }
 
 void Excitation::SetupStepExcite(double fmax)
@@ -88,6 +90,7 @@ void Excitation::SetupStepExcite(double fmax)
 	m_Excit_Type = Excitation::Step;
 	m_SignalPeriod = 0;
 	m_f_max = fmax;
+	m_user_f_max = fmax;
 }
 
 void Excitation::SetupCustomExcite(string str, double f0, double fmax)
@@ -97,6 +100,7 @@ void Excitation::SetupCustomExcite(string str, double f0, double fmax)
 	m_f0 = f0;
 	m_SignalPeriod = 0;
 	m_f_max = fmax;
+	m_user_f_max = fmax;
 }
 
 void Excitation::buildExcitationSignal(unsigned int maxTS)
@@ -229,7 +233,7 @@ void Excitation::CalcDiracPulsExcitation()
 	m_signal_curr[1]=1.0;
 
 	m_foi = 0;
-	m_f_max = 0;
+	m_f_max = m_user_f_max;
 
 	SetNyquistNum( 1 );
 }
@@ -249,7 +253,7 @@ void Excitation::CalcStepExcitation()
 	m_signal_curr[1]=1.0;
 
 	m_foi = 0;
-	m_f_max = 0;
+	m_f_max = m_user_f_max;
 
 	SetNyquistNum( 1 );
 }
@@ -280,9 +284,10 @@ void Excitation::CalcCustomExcitation(double f0, int nTS, string signal)
 		m_signal_curr[n] = fParse.Eval(vars);
 	}
 
-	m_f_max = f0;
+	// f0 or fmax, whichever is higher, sets the sampling
+	m_f_max = std::max(m_user_f_max, f0);
 	m_foi = f0;
-	SetNyquistNum( CalcNyquistNum(f0,m_dT) );
+	SetNyquistNum( CalcNyquistNum(m_f_max,m_dT) );
 }
 
 void Excitation::CalcSinusExcitation(double f0, int nTS)

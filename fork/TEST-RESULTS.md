@@ -676,6 +676,18 @@ Built with CSXCAD `4ccdcbf`.
 | upstream's suite (`run_testsuite.py --unittests`, `sse`) | 46 passed, none failed |
 | a small board (fork/tools/resume_test.py), unbroken against slices, on `basic`, `sse`, `cpu`, `gpu-reference`, `gpu` | equal bit for bit |
 
+### fork-v0.37.0-196-gfe26101 (2026-12-30, by the nightly job)
+
+The release before merged with upstream's 25 commit(s) up to `fe26101`. The state review: done by hand.
+Built with CSXCAD `4cddef4`.
+
+| Test | Result |
+|---|---|
+| `ctest` | 100% tests passed, 0 tests failed out of 7 |
+| the Python unit tests | Ran 386 tests, OK (skipped=1) |
+| upstream's suite (`run_testsuite.py --unittests`, `sse`) | 48 passed, none failed |
+| a small board (fork/tools/resume_test.py), unbroken against slices, on `basic`, `sse`, `cpu`, `gpu-reference`, `gpu` | equal bit for bit |
+
 ## Incidents
 
 - 12-02: the harness's work folders were in `/tmp`, which on M1 is a 32 GB tmpfs held in RAM. Once time-domain dumps

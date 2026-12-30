@@ -24,7 +24,7 @@ import numpy as np
 from CSXCAD import ContinuousStructure
 from CSXCAD.CSProperties import CSPropExcitation, CSPropProbeBox
 from CSXCAD.CSRectGrid import CoordinateSystem
-from openEMS.ports import (LumpedPort, RectWGPort, WaveguidePort,
+from openEMS.ports import (LumpedPort, MSLPort, RectWGPort, WaveguidePort,
                             CircWGPort, CoaxialPort, StripLinePort, CPWPort, CurvePort)
 
 C0 = 299792458.0  # speed of light
@@ -147,6 +147,117 @@ class Test_LumpedPort(unittest.TestCase):
         csx2 = _make_csx()
         port_active  = LumpedPort(csx2,       port_nr=1, R=50, start=[0, 0, -1], stop=[0, 0, 1], exc_dir='z', excite=1)
         self.assertGreater(len(port_active.port_props), len(port_passive.port_props))
+
+
+class Test_CalcPort_TimeDomain(unittest.TestCase):
+    def test_numpy_reference_impedance(self):
+        """A numpy number as port resistance gives the time domain waves too."""
+        for R in (50, np.float64(50), np.int64(50)):
+            with self.subTest(R=type(R).__name__), tempfile.TemporaryDirectory() as sim_path:
+                port = LumpedPort(_make_csx(), 1, R, [0, 0, -1], [0, 0, 1], 'z', excite=1)
+                for name in port.U_filenames + port.I_filenames:
+                    np.savetxt(os.path.join(sim_path, name), [[0, 0], [1e-12, 1], [2e-12, 0]])
+                port.CalcPort(sim_path, [1e9])
+                np.testing.assert_allclose(port.ut_inc + port.ut_ref, port.ut_tot)
+
+
+class Test_CalcPort_Again(unittest.TestCase):
+    def test_no_time_waves_of_an_earlier_call(self):
+        with tempfile.TemporaryDirectory() as sim_path:
+            port = LumpedPort(_make_csx(), 1, 50, [0, 0, -1], [0, 0, 1], 'z', excite=1)
+            for name in port.U_filenames + port.I_filenames:
+                np.savetxt(os.path.join(sim_path, name), [[0, 0], [1e-12, 1], [2e-12, 0]])
+            port.CalcPort(sim_path, [1e9])
+            port.CalcPort(sim_path, [1e9], ref_impedance=50+1j)
+            for name in ('ut_inc', 'ut_ref', 'it_inc', 'it_ref'):
+                self.assertFalse(hasattr(port, name), name)
+
+
+class Test_CalcPort_Results(unittest.TestCase):
+    """Every port has the same results after CalcPort()."""
+
+    RESULTS = ('uf_tot', 'if_tot', 'uf_inc', 'uf_ref', 'if_inc', 'if_ref', 'ut_tot', 'it_tot',
+               'u_time', 'i_time', 'u_data', 'i_data', 'P_inc', 'P_ref', 'P_acc')
+
+    def test_before_calc_port(self):
+        port = LumpedPort(_make_csx(), 1, 50, [0, 0, -1], [0, 0, 1], 'z')
+        with self.assertRaisesRegex(AttributeError, "no 'uf_inc', call CalcPort"):
+            port.uf_inc
+        self.assertFalse(hasattr(port, 'beta'))    # a lumped port never has one
+
+    def test_curve_port_warns_about_a_reference_plane_shift(self):
+        with tempfile.TemporaryDirectory() as sim_path:
+            port = CurvePort(_make_csx(), 1, 50, [0, 0, -1], [0, 0, 1])
+            for fn in port.U_filenames + port.I_filenames:
+                np.savetxt(os.path.join(sim_path, fn), [[0, 1], [1e-12, 1]])
+            with self.assertWarnsRegex(UserWarning, 'reference plane shift'):
+                port.CalcPort(sim_path, [1e9], ref_plane_shift=1)
+
+    def test_repr(self):
+        csx = _make_csx()
+        port = LumpedPort(csx, 1, 50, [0, 0, -1], [0, 0, 1], 'z', excite=1)
+        text = "LumpedPort(1, R=50, p_dir='z', start=[0, 0, -1], stop=[0, 0, 1], excite=1"
+        self.assertEqual(repr(port), text + ')')
+        port.SetEnabled(False)
+        self.assertEqual(repr(port), text + ', enabled=False)')
+
+    def test_errors_name_the_argument(self):
+        csx = _make_csx()
+        with self.assertRaisesRegex(ValueError, r'R must be .* got -50'):
+            LumpedPort(csx, 1, -50, [0, 0, -1], [0, 0, 1], 'z')
+        with self.assertRaisesRegex(ValueError, r"differ in p_dir='x'"):
+            LumpedPort(csx, 2, 50, [0, 0, -1], [0, 0, 1], 'x')
+        with self.assertRaisesRegex(ValueError, r'excite_type must be 0..3, got 7'):
+            CircWGPort(csx, 4, [-10, -10, 0], [10, 10, 5], 'z', 10e-3, 'TE11', excite_type=7)
+        with self.assertRaisesRegex(ValueError, r"one of TE01, .*got 'TE44'"):
+            CircWGPort(csx, 3, [-10, -10, 0], [10, 10, 5], 'z', 10e-3, 'TE44')
+
+    def test_line_ports_without_mesh(self):
+        csx = ContinuousStructure()
+        metal = csx.AddMetal('m')
+        for name, make in (
+                ('CurvePort', lambda: CurvePort(csx, 1, 50, [0, 0, -1], [0, 0, 1])),
+                ('CoaxialPort', lambda: CoaxialPort(csx, 2, metal, None, [0, 0, 0], [0, 0, 10], 'z', 2, 6, 7)),
+                ('StripLinePort', lambda: StripLinePort(csx, 3, metal, [0, -1, 0], [10, 1, 0], 'x', 'z', 1)),
+                ('CPWPort', lambda: CPWPort(csx, 4, metal, [0, -1, 0], [10, 1, 0], 'x', 'y', 1))):
+            with self.subTest(name), self.assertRaisesRegex(ValueError, name + ' .*no mesh lines'):
+                make()
+
+    def test_waveguide_port_without_a_mode(self):
+        with self.assertRaisesRegex(TypeError, 'E_file'):
+            WaveguidePort(_make_csx(), 1, [-10, -10, 0], [10, 10, 5], 'z', None, None, 100)
+
+    def test_mode_formulas_as_tuple_or_array(self):
+        for kind in (tuple, np.array):
+            for excite in (0, 1):
+                with self.subTest(kind=kind.__name__, excite=excite):
+                    WaveguidePort(_make_csx(), 1, [-10, -10, 0], [10, 10, 5], 'z', kind(['1', '0', '0']),
+                                  kind(['0', '1', '0']), 100, excite=excite)
+
+    def test_local_origin_array_on_a_cylindrical_mesh(self):
+        CircWGPort(_make_csx_cylindrical(), 1, [0, 0, 0], [350, 6.28, 500], 'z', 0.35, 'TE11',
+                   local_origin=np.array([0, 0, 10.]))
+
+    def test_line_ports(self):
+        line = dict(start=[0, -3, 0], stop=[100, 3, 0], prop_dir='x', excite=1)
+        makers = {
+            'MSL': lambda csx: MSLPort(csx, 1, csx.AddMetal('m'), [0, -3, 2.5], [100, 3, 0],
+                                       'x', 'z', excite=1),
+            'Coax': lambda csx: CoaxialPort(csx, 1, csx.AddMetal('m'), None, [0, 0, 0], [100, 0, 0],
+                                            'x', 1, 2, 3, excite=1),
+            'StripLine': lambda csx: StripLinePort(csx, 1, csx.AddMetal('m'), exc_dir='z',
+                                                   height=8, **line),
+            'CPW': lambda csx: CPWPort(csx, 1, csx.AddMetal('m'), exc_dir='y', gap_width=1, **line),
+        }
+        rng = np.random.RandomState(1)
+        for name, make in makers.items():
+            with self.subTest(port=name), tempfile.TemporaryDirectory() as sim_path:
+                port = make(_make_csx_tl())
+                for fn in port.U_filenames + port.I_filenames:
+                    t = 1e-12*np.arange(20)
+                    np.savetxt(os.path.join(sim_path, fn), np.column_stack([t, rng.rand(20)]))
+                port.CalcPort(sim_path, [1e9, 2e9])
+                self.assertEqual([r for r in self.RESULTS if not hasattr(port, r)], [])
 
 
 class Test_RectWGPort(unittest.TestCase):
@@ -856,6 +967,21 @@ class Test_ExciteAmplitude(unittest.TestCase):
                            start=[0, -3, 0], stop=[100, 3, 0],
                            prop_dir='x', exc_dir='y', gap_width=1, excite=excite)
         self._check(make_port)
+
+
+class Test_CalcPort_ShiftedPlane(unittest.TestCase):
+    def test_shifted_plane_with_a_reference_impedance(self):
+        # the plane is moved along the line, whatever the waves are referred to
+        with tempfile.TemporaryDirectory() as sim_path:
+            port = RectWGPort(_make_csx(), 1, [-10, -5, 0], [10, 5, 5], 'z', 0.02, 0.01, 'TE10')
+            for name, value in zip(port.U_filenames + port.I_filenames, (1, 0.002)):
+                np.savetxt(os.path.join(sim_path, name), [[0, 0], [1e-12, value], [2e-12, 0]])
+            port.CalcPort(sim_path, [10e9], ref_plane_shift=30)
+            uf, i_f = port.uf_tot, port.if_tot
+            port.CalcPort(sim_path, [10e9], ref_impedance=50, ref_plane_shift=30)
+            np.testing.assert_allclose(port.uf_tot, uf)
+            np.testing.assert_allclose(port.if_tot, i_f)
+            np.testing.assert_allclose(port.uf_inc, 0.5*(uf + 50*i_f))
 
 
 if __name__ == '__main__':
