@@ -130,6 +130,10 @@ to what a user notices, in a few lines; the details belong in the commit.
   had no loss there.
 - A conducting sheet on the axis of a closed cylindrical mesh, e.g. a thin wire,
   had no effect there. It is metal now, without loss.
+- A conducting sheet or a lumped RLC element (series, or parallel with an L) at
+  a PMC wall, mostly at the upper end of the mesh, gave wrong fields, up to more
+  than 100 % off: the wall did not work next to them. The same for a hard
+  magnetic source (`exc_type=3`) next to one.
 - A conducting sheet with other metal on it had too much resistance in the
   cells beside that metal.
 - Lumped elements inside a lossy or dispersive material or on a conducting
@@ -137,6 +141,10 @@ to what a user notices, in a few lines; the details belong in the commit.
   the fields could grow without bound, or the sheet shorted the element (#266).
 - A lumped C smaller than the capacitance of its mesh cells made the fields
   explode in a dielectric. It is now raised to that capacitance, with a warning.
+- Lumped elements and lumped ports on the first alpha line of a closed
+  cylindrical mesh were ignored, wider ones lost at least their part there.
+- The metal caps of a lumped element, and an element with R=0, had no effect on
+  the axis r=0 of a closed cylindrical mesh.
 - Any field dump made the setup store the permittivity and permeability of
   every cell, about 24 bytes per cell more peak memory than needed; only D-
   and B-field dumps need them.
@@ -212,10 +220,21 @@ to what a user notices, in a few lines; the details belong in the commit.
 - A waveguide port around the whole axis of a closed cylindrical mesh missed two
   alpha lines: its power was too low, with 32 alpha lines by about 6 %.
 - A current probe around the whole axis of a closed cylindrical mesh missed one
-  alpha cell: with 32 alpha lines the current was 3 % too low.
+  alpha cell: with 32 alpha lines the current was 3 % too low. If it began at
+  r=0, the current of a thin wire on the axis was missing.
+- A field dump in a plane of constant alpha was up to one cell off between the
+  last and the first alpha line of a closed cylindrical mesh.
 - A probe or field dump from alpha = 0 to 360 degrees covered only half of the
-  circle on a closed mesh from -180 to 180 degrees. A smaller box that crosses
-  the first alpha line is still cut off there, now with a warning.
+  circle on a closed mesh from -180 to 180 degrees. A smaller field dump that
+  crosses the first alpha line is still cut off there, now with a warning.
+- Voltage and current probes, also those of a lumped port, were wrong at the
+  first alpha line of a closed cylindrical mesh: zero, cut off or integrated
+  the other way round the axis.
+- A lumped element or port that begins exactly in the middle between two mesh
+  lines took one line too many: a port of one cell width and 50 Ohm acted like
+  99 Ohm. The current probe of a port narrower than a cell could be zero.
+- Inside the sub-grid of a closed cylindrical multi-grid mesh, probes and field
+  dumps got a wrong alpha component of the E-field in the first alpha cell.
 - A local absorbing sheet at the edge of the mesh that faces outwards read
   outside the fields, often with a crash. It is skipped with a warning.
 - A dispersive material (Drude, Lorentz, Debye) across the first alpha line of

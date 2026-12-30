@@ -145,7 +145,7 @@ Every claim above is tested. The plan, with each test's pass criterion and its s
 
 ## Status
 
-This release: **fork-v0.37.0-161-gee3722d**, upstream's master at `ee3722d` (v0.37.0-161-gee3722d) with this change,
+This release: **fork-v0.37.0-171-g30c9814**, upstream's master at `30c9814` (v0.37.0-171-g30c9814) with this change,
 complete and tested. Build it with CSXCAD `4ccdcbf` or later, which it is tested with. The first lines openEMS prints name the release it was built from
 (`openEMS 64bit -- version fork-…`). The design and the state a run keeps: [fork/RESUME.md](fork/RESUME.md),
 [fork/state-inventory.md](fork/state-inventory.md). The test tools: [fork/tools](fork/tools). The change in short:
@@ -173,6 +173,7 @@ of the fork is not a Python version number.
 - `fork-v0.37.0-161-gee3722d` (2026-12-29): upstream's 34 commits since: the loss of solid and of rough conductors; a series
   R-L-C element in small mesh cells keeps its impedance; frequency-domain dumps and probes without aliasing; a faster
   setup; many fixes. In this fork, the saved state follows the new lumped elements.
+- `fork-v0.37.0-171-g30c9814` (2026-12-29): upstream's 10 commit(s) since.
 
 ## Licence
 

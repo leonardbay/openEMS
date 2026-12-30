@@ -96,6 +96,8 @@ public:
 
 	//! Snap a given box to the FDTD mesh
 	virtual int SnapBox2Mesh(const double* start, const double* stop, unsigned int* uiStart, unsigned int* uiStop, bool dualMesh=false, bool fullMesh=false, int SnapMethod=0, bool* bStartIn=NULL, bool* bStopIn=NULL) const;
+	virtual int SnapLumpedBox(const double* start, const double* stop, int ny, unsigned int* uiStart, unsigned int* uiStop) const;
+	virtual bool SnapClosedRange(int ny, double start, double stop, unsigned int &uiStart, unsigned int &uiStop) const;
 
 	bool GetClosedAlpha() const {return CC_closedAlpha;}
 	bool GetR0Included() const {return CC_R0_included;}
@@ -110,8 +112,9 @@ protected:
 
 	//! The edges along a straight line, one path from node to node, also over the seam of a closed mesh and through r=0
 	/*!
-	  On a closed mesh an r or z edge of the first alpha line is in the path twice, on the last line too: these are the
-	  same edge, and the engine takes its voltage from the last line and its currents from the first.
+	  On a closed mesh an edge that begins on the first alpha line is in the path twice, on the last line too: these are
+	  the same edge. The engine takes the voltage of an r or z edge from the last line and its currents from the first;
+	  field dumps, and probes in a multi-grid, take that of an alpha edge from the last.
 	  */
 	virtual Grid_Path FindPath(double start[], double stop[]);
 	//! The first r lines, up to this many, have only every second alpha line: those of a sub-grid

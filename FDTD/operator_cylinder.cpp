@@ -359,15 +359,47 @@ bool Operator_Cylinder::GetCellCenterMaterialAvgCoord(const int pos[3], double c
 
 unsigned int Operator_Cylinder::SnapToMeshLine(int ny, double coord, bool &inside, bool dualMesh, bool fullMesh) const
 {
-	if (ny==1)
-		coord=FitToAlphaRange(coord);
-	return Operator::SnapToMeshLine(ny, coord, inside, dualMesh, fullMesh);
+	if (ny!=1)
+		return Operator::SnapToMeshLine(ny, coord, inside, dualMesh, fullMesh);
+	if (!CC_closedAlpha)
+		return Operator::SnapToMeshLine(ny, FitToAlphaRange(coord), inside, dualMesh, fullMesh);
+	// every angle is inside, also in the cell between the last line and the first one
+	coord -= 2*PI*floor((coord-discLines[1][0])/(2*PI));
+	const unsigned int line = Operator::SnapToMeshLine(ny, coord, inside, dualMesh, true);
+	return fullMesh ? line : line % (numLines[1]-2);
+}
+
+bool Operator_Cylinder::SnapClosedRange(int ny, double start, double stop, unsigned int &uiStart, unsigned int &uiStop) const
+{
+	if (!CC_closedAlpha || (ny!=1))
+		return false;
+	const unsigned int turn = numLines[1]-2;
+	const double size = fabs(stop-start);
+	bool inside;
+	uiStart = SnapToMeshLine(1, std::min(start, stop), inside);
+	uiStop = SnapToMeshLine(1, std::max(start, stop), inside);
+	if (size>2*PI-1e-6)
+		uiStop = uiStart+turn;
+	else if ((uiStop<uiStart) || ((uiStop==uiStart) && (size>PI)))   // across the first line
+		uiStop += turn;
+	return true;
 }
 
 int Operator_Cylinder::SnapBox2Mesh(const double* start, const double* stop, unsigned int* uiStart, unsigned int* uiStop, bool dualMesh, bool fullMesh, int SnapMethod, bool* bStartIn, bool* bStopIn) const
 {
 	double a_min = GetDiscLine(1,0);
 	double a_max = GetDiscLine(1,GetNumberOfLines(1,fullMesh)-1);
+
+	if (CC_closedAlpha && !fullMesh && (start[1]==stop[1]))
+	{
+		// no size in alpha: it has a line, also past the last one
+		const double l_start[3] = {start[0], a_min, start[2]};
+		const double l_stop[3]  = {stop[0] , a_min, stop[2] };
+		const int dim = Operator::SnapBox2Mesh(l_start, l_stop, uiStart, uiStop, dualMesh, fullMesh, SnapMethod, bStartIn, bStopIn);
+		bool inside;
+		uiStart[1] = uiStop[1] = SnapToMeshLine(1, start[1], inside, dualMesh);
+		return dim;
+	}
 
 	double a_size = stop[1] - start[1];
 	double a_center = FitToAlphaRange(0.5*(stop[1]+start[1]));
@@ -397,6 +429,43 @@ int Operator_Cylinder::SnapBox2Mesh(const double* start, const double* stop, uns
 	double l_start[3] = {start[0], a_start, start[2]};
 	double l_stop[3]  = {stop[0] , a_stop , stop[2] };
 	return Operator::SnapBox2Mesh(l_start, l_stop, uiStart, uiStop, dualMesh, fullMesh, SnapMethod, bStartIn, bStopIn);
+}
+
+int Operator_Cylinder::SnapLumpedBox(const double* start, const double* stop, int ny, unsigned int* uiStart, unsigned int* uiStop) const
+{
+	const double a_min = discLines[1][0], a_max = discLines[1][numLines[1]-1];
+	double l_start[3] = {start[0], a_min, start[2]};
+	double l_stop[3]  = {stop[0] , a_min, stop[2] };
+	if (CC_closedAlpha)
+	{
+		const int dim = Operator::SnapLumpedBox(l_start, l_stop, ny, uiStart, uiStop);
+		if (dim<0)
+			return dim;
+		const double size = fabs(stop[1]-start[1]);
+		const double tol = ((ny!=1) && (size<2*PI-1e-6)) ? 1e-6*size : 0;   // see Operator::SnapLumpedBox()
+		SnapClosedRange(1, std::min(start[1],stop[1])+tol, std::max(start[1],stop[1])-tol, uiStart[1], uiStop[1]);
+		return dim + (uiStop[1]>uiStart[1]);
+	}
+
+	const double tol = 1e-6;
+	double a_start = std::min(start[1], stop[1]);
+	double a_stop = std::max(start[1], stop[1]);
+	if ((a_stop<a_min-tol) || (a_start>a_max+tol))
+	{
+		// by full turns to where the mesh is
+		const double turns = 2*PI*ceil((a_start-a_max-tol)/(2*PI));
+		a_start -= turns;
+		a_stop -= turns;
+	}
+	if ((a_stop>=a_min-tol) && (a_start<=a_max+tol))
+	{
+		// SnapToMeshLine() could move an end outside the wedge by a full turn
+		a_start = std::min(std::max(a_start, a_min), a_max);
+		a_stop = std::max(std::min(a_stop, a_max), a_min);
+	}
+	l_start[1] = a_start;
+	l_stop[1] = a_stop;
+	return Operator::SnapLumpedBox(l_start, l_stop, ny, uiStart, uiStop);
 }
 
 bool Operator_Cylinder::CalcPEC()
@@ -555,7 +624,7 @@ Grid_Path Operator_Cylinder::FindPath(double start[], double stop[])
 
 	const size_t len = path.dir.size();
 	for (size_t t=0; t<len; ++t)
-		if ((path.dir[t]!=1) && (path.posPath[1][t]==first))
+		if (path.posPath[1][t]==first)
 		{
 			path.dir.push_back(path.dir[t]);
 			path.posPath[0].push_back(path.posPath[0][t]);

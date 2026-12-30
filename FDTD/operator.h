@@ -42,6 +42,7 @@ class Engine;
 class GPU_Backend;
 class TiXmlElement;
 class SurfaceSnap;
+class CSPrimBox;
 
 //! Basic FDTD-operator
 class Operator : public Operator_Base
@@ -195,6 +196,7 @@ public:
 
 	//! Snap a given box to the FDTD mesh
 	virtual int SnapBox2Mesh(const double* start, const double* stop, unsigned int* uiStart, unsigned int* uiStop, bool dualMesh=false, bool fullMesh=false, int SnapMethod=0, bool* bStartIn=NULL, bool* bStopIn=NULL) const;
+	virtual int SnapLumpedBox(const double* start, const double* stop, int ny, unsigned int* uiStart, unsigned int* uiStop) const;
 
 	//! Snap a given line to the operator mesh
 	/*!
@@ -274,7 +276,7 @@ protected:
 	  The element replaces the material of the edge. Only the capacitance of the cell remains if
 	  \a C is not larger: the timestep is chosen for it, with less the edge is unstable.
 	  A value not given (\a C<=0, \a G<0) stays as an element already on the edge has set it.
-	  As with SetEC(), the caller calls Calc_ECOperatorPos() afterwards.
+	  Afterwards the caller must compute the coefficients, see SetEC().
 	  \return the capacitance of the edge
 	  */
 	double SetLumpedEdge(int n, const unsigned int pos[3], double C, double G);
@@ -282,8 +284,8 @@ protected:
 	std::unordered_map<size_t, FDTD_FLOAT> m_LumpedEdges;
 	//! Set the circuit values of the edge \a n at the node \a pos: bit k (ECValue) of \a mask says which of \a values; the others and the other edges stay
 	/*!
-	  Who changes the circuit values of a node must call Calc_ECOperatorPos() for it afterwards,
-	  or FreezeCoeffs() before to keep its coefficients as they are.
+	  Who changes the circuit values of an edge must call Calc_ECOperatorPos() for it afterwards, an
+	  extension Calc_ECVoltagePos(), or FreezeCoeffs() before to keep its coefficients as they are.
 
 	  The material dumps (GetDiscMaterial()) see the effective material of a value set here (a
 	  lumped resistor as the conductivity it stands for), or with \a keepMaterial the material
@@ -338,9 +340,13 @@ protected:
 	bool m_SeamlessMetal = false;
 	//! for the mesh of this operator
 	std::unique_ptr<SurfaceSnap> CreateSurfaceSnap() const;
-	//! call func(segment, n, pos) for the edges of the thin bodies in \a snap, by the number of the segment
-	//! (SurfaceSnap::GetSegments()): unlike a curve only where they win by their priority
-	void ForSegments(const SurfaceSnap& snap, const std::function<void(size_t segment, int n, const unsigned int pos[3])>& func);
+	//! the primitives of the seamless metal, see SetSeamlessMetal()
+	std::vector<CSPrimitives*> GetSeamlessMetal() const;
+	//! call func(segment, n, pos, owner) for the edges of the thin bodies in \a snap, by the number of the segment
+	//! (SurfaceSnap::GetSegments()): unlike a curve only where they win by their priority. The owner is a
+	//! conducting sheet (\a isLossy) or metal, see SurfaceSnap::GetOwner()
+	void ForSegments(const SurfaceSnap& snap, bool isLossy,
+					 const std::function<void(size_t segment, int n, const unsigned int pos[3], CSPrimitives* owner)>& func);
 	//! while CalcPEC() runs: the seamless metal, see SurfaceSnap
 	SurfaceSnap* m_Snap = NULL;
 
@@ -384,9 +390,26 @@ protected:
 
 	//! Calc operator at certain \a pos
 	virtual void Calc_ECOperatorPos(int n, unsigned int* pos);
+	//! The same for the voltage only, for an extension: the current keeps its coefficients, with the boundary conditions
+	void Calc_ECVoltagePos(int n, const unsigned int pos[3]);
 
 	//! Calculate and setup lumped elements
 	virtual bool Calc_LumpedElements();
+
+	//! An edge of a lumped element. On a closed mesh an edge that begins on the first line comes a second time, as a \a copy on the last line, which is the same one: the engine reads it, or, along the closed direction, the probes and field dumps.
+	struct LumpedEdge
+	{
+		int n;
+		unsigned int pos[3];
+		bool copy;
+	};
+	//! The mesh edges of a lumped element in direction \a n and of its metal caps
+	/*!
+	  \param[out] planes the edges along \a n: those of a plane are in parallel, the planes in series. Empty without a length.
+	  \param[out] caps the edges of the two caps
+	  \return the dimension of the snapped box, see SnapBox2Mesh()
+	  */
+	int GetLumpedEdges(CSPrimBox* box, int n, std::vector<std::vector<LumpedEdge>>& planes, std::vector<LumpedEdge>& caps) const;
 
 	//! Condition to determine if this is a lumped RC, to invoke Calc_LumpedElements
 	virtual bool IsLEparRC(const CSPropLumpedElement* const p_prop);

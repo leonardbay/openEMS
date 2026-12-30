@@ -664,6 +664,18 @@ copper body added (fork/tools/resume_test.py: 4000 timesteps, stopped at 1500 an
 | negative controls on `sse`: `U`, `X` or the copper body's state zeroed at the first stop | each changes the results; with nothing zeroed they are equal |
 | not run on this build | the `basic`, `cpu` and `gpu-reference` engines, the SYCL backend, `run_testsuite.py` |
 
+### fork-v0.37.0-171-g30c9814 (2026-12-29, by the nightly job)
+
+The release before merged with upstream's 10 commit(s) up to `30c9814`. The state review: no data member of the engines, their extensions or the processings changed.
+Built with CSXCAD `4ccdcbf`.
+
+| Test | Result |
+|---|---|
+| `ctest` | 100% tests passed, 0 tests failed out of 7 |
+| the Python unit tests | Ran 354 tests, OK (skipped=1) |
+| upstream's suite (`run_testsuite.py --unittests`, `sse`) | 46 passed, none failed |
+| a small board (fork/tools/resume_test.py), unbroken against slices, on `basic`, `sse`, `cpu`, `gpu-reference`, `gpu` | equal bit for bit |
+
 ## Incidents
 
 - 12-02: the harness's work folders were in `/tmp`, which on M1 is a 32 GB tmpfs held in RAM. Once time-domain dumps
