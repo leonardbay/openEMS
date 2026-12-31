@@ -145,7 +145,7 @@ Every claim above is tested. The plan, with each test's pass criterion and its s
 
 ## Status
 
-This release: **fork-v0.37.0-196-gfe26101**, upstream's master at `fe26101` (v0.37.0-196-gfe26101) with this change,
+This release: **fork-v0.37.0-213-gb57b436**, upstream's master at `b57b436` (v0.37.0-213-gb57b436) with this change,
 complete and tested. Build it with CSXCAD `4cddef4` or later, which it is tested with. The first lines openEMS prints name the release it was built from
 (`openEMS 64bit -- version fork-…`). The design and the state a run keeps: [fork/RESUME.md](fork/RESUME.md),
 [fork/state-inventory.md](fork/state-inventory.md). The test tools: [fork/tools](fork/tools). The change in short:
@@ -175,6 +175,7 @@ of the fork is not a Python version number.
   setup; many fixes. In this fork, the saved state follows the new lumped elements.
 - `fork-v0.37.0-171-g30c9814` (2026-12-29): upstream's 10 commit(s) since.
 - `fork-v0.37.0-196-gfe26101` (2026-12-30): upstream's 25 commit(s) since.
+- `fork-v0.37.0-213-gb57b436` (2026-12-30): upstream's 17 commit(s) since.
 
 ## Licence
 

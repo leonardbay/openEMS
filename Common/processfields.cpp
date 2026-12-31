@@ -198,6 +198,10 @@ void ProcessFields::SetDumpMode(Engine_Interface_Base::InterpolationType mode)
 
 void ProcessFields::DefineStartStopCoord(double* dstart, double* dstop)
 {
+	// a flat box is put on the closest mesh line, so its edges end at the closest ones, too:
+	// otherwise the faces of a closed surface (e.g. a NF2FF box) would not meet at their edges
+	if (!m_dualMesh && ((dstart[0]==dstop[0]) || (dstart[1]==dstop[1]) || (dstart[2]==dstop[2])))
+		m_SnapMethod = 0;
 	Processing::DefineStartStopCoord(dstart,dstop);
 
 	// normalize order of start and stop
@@ -253,8 +257,9 @@ void ProcessFields::CalcMeshPos()
 		{
 			// construct new discLines
 			tmp_pos.clear();
-			for (unsigned int i=start[n]; i<=stop[n]; i+=subSample[n])
+			for (unsigned int i=start[n]; i<stop[n]; i+=subSample[n])
 				tmp_pos.push_back(i);
+			tmp_pos.push_back(stop[n]);   // always: sub-sampling must not shrink the box
 
 			numLines[n] = tmp_pos.size();
 			delete[] discLines[n];
@@ -278,17 +283,14 @@ void ProcessFields::CalcMeshPos()
 			tmp_pos.clear();
 			tmp_pos.push_back(start[n]);
 			oldPos=Op->GetDiscLine(n,start[n],m_dualMesh);
-			if (stop[n]==0)
-				tmp_pos.push_back(stop[n]);
-			else
-				for (unsigned int i=start[n]+1; i<=stop[n]-1; ++i)
+			for (unsigned int i=start[n]+1; i<stop[n]; ++i)
+			{
+				if ( (Op->GetDiscLine(n,i+1,m_dualMesh)-oldPos) >= optResolution[n])
 				{
-					if ( (Op->GetDiscLine(n,i+1,m_dualMesh)-oldPos) >= optResolution[n])
-					{
-						tmp_pos.push_back(i);
-						oldPos=Op->GetDiscLine(n,i,m_dualMesh);
-					}
+					tmp_pos.push_back(i);
+					oldPos=Op->GetDiscLine(n,i,m_dualMesh);
 				}
+			}
 			if (start[n]!=stop[n])
 				tmp_pos.push_back(stop[n]);
 			numLines[n] = tmp_pos.size();

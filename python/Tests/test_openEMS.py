@@ -391,6 +391,37 @@ class Test_AbsorbingSheet(unittest.TestCase):
             self.assertEqual(b'faces the outside' in log.read(), not sheet.GetPrimitiveUsed())
         return sheet.GetPrimitiveUsed()
 
+    def test_echo_on_a_graded_mesh(self):
+        """ A wave in a channel between two sheets, with a larger cell in front of each. Its field differs
+            from that in a long channel by their echo. """
+        fields = []
+        cwd = os.getcwd()   # Run() changes into the simulation path
+        graded = np.r_[-32, -31, np.arange(-29, 30), 31, 32]
+        for y, abc_type in ((np.arange(-200, 201), None), (graded, ABCtype.MUR_1ST), (graded, ABCtype.MUR_1ST_SA)):
+            fdtd = openEMS(NrTS=600, EndCriteria=0, TimeStep=1.8e-12)
+            fdtd.SetGaussExcite(5e9, 4e9)
+            fdtd.SetBoundaryCond(['PMC', 'PMC', 'PEC', 'PEC', 'PEC', 'PEC'])
+            csx = ContinuousStructure()
+            fdtd.SetCSX(csx)
+            csx.GetGrid().SetDeltaUnit(1e-3)
+            for n, lines in enumerate((np.arange(3), y, np.arange(3))):
+                csx.GetGrid().SetLines(n, lines)
+            csx.AddExcitation('src', exc_type=0, exc_val=[0, 0, 1]).AddBox([0, 0, 0], [2, 0, 2])
+            csx.AddProbe('et', p_type=2).AddPoint([1, 2, 1])
+            for line, positive in ((-31, True), (31, False)) if abc_type is not None else ():
+                sheet = csx.AddAbsorbingBC('sheet', NormalSignPositive=positive, PhaseVelocity=C0,
+                                           AbsorbingBoundaryType=abc_type)
+                sheet.AddBox([0, line, 0], [2, line, 2])
+            with tempfile.TemporaryDirectory() as path:
+                try:
+                    fdtd.Run(path, verbose=0)
+                    fields.append(np.loadtxt('et', comments='%', usecols=3))
+                finally:
+                    os.chdir(cwd)
+        for name, field in zip(('MUR_1ST', 'MUR_1ST_SA'), fields[1:]):
+            with self.subTest(name):
+                np.testing.assert_allclose(field, fields[0], rtol=0, atol=0.02*abs(fields[0]).max())
+
     def test_sheet_at_the_edge(self):
         mur, super_abs = ABCtype.MUR_1ST, ABCtype.MUR_1ST_SA
         for positive, abc_type, lines in ((False, mur, [1, 2, 3, 4, 5]), (False, super_abs, [2, 3, 4, 5]),
@@ -706,6 +737,70 @@ class Test_Run(unittest.TestCase):
         for n in range(3):
             np.testing.assert_array_equal(csx.GetGrid().GetLines(n), lines[n])
 
+    def test_one_timestep_in_all_grids(self):
+        def run(fine=8.4, f0=None, NrTS=300, **options):
+            fdtd = openEMS(NrTS=NrTS, EndCriteria=0, CoordSystem=1, **options)
+            if f0:
+                fdtd.SetSinusExcite(f0)
+            else:
+                fdtd.SetGaussExcite(20e9, 19e9)
+            fdtd.SetBoundaryCond(['PEC'] * 6)
+            csx = ContinuousStructure(CoordSystem=1)
+            fdtd.SetCSX(csx)
+            grid = csx.GetGrid()
+            grid.SetDeltaUnit(1e-3)
+            grid.SetLines('r', sorted([*range(2, 16), fine]))   # the smallest cells limit the timestep
+            grid.SetLines('a', np.linspace(0, 2*np.pi, 17))
+            grid.SetLines('z', np.arange(9))
+            csx.AddExcitation('exc', 0, [1, 1, 1]).AddBox([3, 0, 2], [14, 2*np.pi, 3])
+            # with a pole that needs at least 3 timesteps: the inner grids alone would allow larger ones
+            debye = CSPropDebyeMaterial(csx.GetParameterSet(), order=1, epsilon=2)
+            debye.SetDispersiveMaterialProperty(0, eps_delta=4, eps_relax=4.4e-12)
+            csx.AddProperty(debye)
+            debye.AddBox([2, 0, 4], [15, 2*np.pi, 6])
+            # without conductivity it is metal
+            csx.AddConductingSheet('sheet', conductivity=0, thickness=1e-5).AddBox([4, 0, 5], [12, 2*np.pi, 5])
+            csx.AddDump('Et', dump_type=0, file_type=1).AddBox([2, 0, 0], [15, 2*np.pi, 8])
+            fdtd.Run('sim', verbose=0)
+            with h5py.File('Et.h5', 'r') as h:
+                step, field = list(h['FieldData/TD'].items())[-1]
+                return field[...], field.attrs['time'][0]/int(step)
+        # Without a dependence on alpha the fields of a multi-grid are those of a single grid. The sine gets
+        # 54 timesteps per period, but 55 if a period/54 is rounded once more: period/(period/54) > 54
+        # without either, the outermost grid has the smallest cells
+        for fine, options in (8.4, dict(TimeStepFactor=0.5)), (8.4, dict(f0=13.1e9)), (14.4, dict()):
+            multi, dt = run(fine, MultiGrid=[6, 10], **options)
+            options.update(TimeStep=dt*(1 + 1e-6), TimeStepFactor=1)
+            single, _ = run(fine, **options)
+            np.testing.assert_allclose(multi, single, atol=1e-3*np.abs(single).max())
+        # a forced timestep is never above the limit, here that of the innermost grid
+        for grids in dict(), dict(MultiGrid=[6, 10]):
+            limit, forced = (run(2.4, NrTS=10, TimeStep=dt, **grids)[1] for dt in (0, 1))
+            self.assertAlmostEqual(forced/limit, 1, 5)
+
+    def test_statistics_of_a_multi_grid(self):
+        # every grid has the same timestep, without a limit in brackets as none was forced, and its own PEC dump
+        csx = ContinuousStructure(CoordSystem=1)
+        for n, lines in enumerate((np.arange(2, 16), np.linspace(0, 2*np.pi, 17), np.arange(5))):
+            csx.GetGrid().SetLines(n, lines)
+        csx.GetGrid().SetDeltaUnit(1e-3)
+        fdtd = openEMS(NrTS=10, CoordSystem=1, MultiGrid=[8], TimeStepFactor=0.5)
+        fdtd.SetGaussExcite(1e9, 1e9)
+        fdtd.SetCSX(csx)
+        stdout = os.dup(1)
+        with tempfile.TemporaryFile() as log:
+            os.dup2(log.fileno(), 1)
+            try:
+                fdtd.Run(self.tmp.name, setup_only=True, debug_PEC=True, verbose=1)
+            finally:
+                os.dup2(stdout, 1)
+                os.close(stdout)
+            log.seek(0)
+            times = re.findall(rb'Timestep \(s\)\s*: (.*)', log.read())
+        self.assertEqual(times, times[:1]*2)
+        self.assertNotIn(b'(', times[0])
+        self.assertEqual({path.name for path in Path().glob('PEC_dump*')}, {'PEC_dump_S0.vtp', 'PEC_dump_S1.vtp'})
+
     def test_max_time(self):
         # a time, so another number of timesteps on every mesh, and at most NrTS
         fdtd = openEMS(NrTS=100, EndCriteria=0, MaxTime=200e-12)
@@ -744,6 +839,28 @@ class Test_Run(unittest.TestCase):
             with h5py.File(name + '.h5', 'r') as h:
                 self.assertEqual(len(h['Mesh/alpha']), lines)
                 self.assertEqual(bool(h['Mesh'].attrs['closed_alpha']), closed)
+
+    def test_flat_dump_lines(self):
+        # the faces of a NF2FF box between the mesh lines have to meet at their edges,
+        # other dumps contain their box
+        csx = self.fdtd.GetCSX()
+        csx.AddExcitation('exc', exc_type=0, exc_val=[0, 0, 1]).AddBox([0, 0, -2], [0, 0, 2])
+        self.fdtd.CreateNF2FFBox('nf2ff', [-23, -23, -3], [17, 17, 2], directions=[True]*6)
+        csx.AddDump('volume', dump_mode=1, file_type=1).AddBox([-23, -23, -3], [23, 23, 3])
+        csx.AddDump('cells', dump_mode=2, file_type=1).AddBox([-20, -20, 0], [20, 20, 0])
+        csx.AddDump('sub', file_type=1, sub_sampling=[3, 5, 1]).AddBox([-50, -50, 0], [50, 50, 0])
+        csx.AddDump('opt', file_type=1, opt_resolution=[10]*3).AddBox([-50, -50, -5], [50, 50, -5])
+        self.fdtd.Run('sim', verbose=0)
+        faces = [(f'nf2ff_E_{n}', [20, 20, 2.5]) for n in range(6)]
+        for name, lines in faces + [('volume', [30, 30, 5]), ('cells', [25, 25, 1.25])]:
+            with self.subTest(name), h5py.File(name + '.h5', 'r') as h:
+                first, last = zip(*[h['Mesh'][axis][:][[0, -1]]*1e3 for axis in 'xyz'])
+                np.testing.assert_allclose(np.abs([first, last]), [lines, lines], rtol=1e-6)
+        with h5py.File('sub.h5', 'r') as h:   # every n-th line, and always the last one
+            for axis, lines in (('x', [-50, -20, 10, 40, 50]), ('y', [-50, 0, 50])):
+                np.testing.assert_allclose(h['Mesh'][axis][:]*1e3, lines, atol=1e-5)
+        with h5py.File('opt.h5', 'r') as h:   # flat, also on the first mesh line
+            np.testing.assert_allclose(h['Mesh/z'][:]*1e3, [-5], rtol=1e-6)
 
     def test_option_of_one_run_only(self):
         # an option is off again in the next run, also of the same object
@@ -861,8 +978,8 @@ class Test_Run(unittest.TestCase):
     def test_unstable_run(self):
         # a run whose fields overflow ends early and with an error, but its results are written
         self.fdtd.SetNumberOfTimeSteps(1000)
-        self.fdtd.SetTimeStep(2e-11)   # over twice the largest stable one
         csx = self.fdtd.GetCSX()
+        csx.AddMaterial('gain', kappa=-1.5).AddBox([-50]*3, [50]*3)   # the fields grow at any timestep
         csx.AddExcitation('exc', exc_type=0, exc_val=[0, 0, 1]).AddBox([0, 0, -2], [0, 0, 2])
         csx.AddDump('Ef', dump_type=10, frequency=[1e9], file_type=1).AddBox([-50, -50, 0], [50, 50, 0])
         early = r'unstable.* before timestep \d{2,3},'

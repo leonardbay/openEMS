@@ -43,7 +43,7 @@ the code, not run: the "unsure" items are marked. "Transient" = written and used
 
 CPU (engine_cpu_kernels.inc): UPML 1 float of flux per cell per run (168-180); DISP per cell J per Drude/Lorentz pole, L
 when k_lor != 0, W per Debye pole (45-124; sizes cell_model.cpp:911-917); in `Engine_CPU::m_State`. GPU
-(kernels/cell_update.h): the same per node slot, float j of slot s at `state[j*numSlots+s]` (104), in the backend's
+(kernels/cell_update.h): the same per node, its floats one after the other from `slot[node]` on (since upstream's 4567aa9), in the backend's
 `cm_field[f].state`; the GPU cell model always along z (engine_gpu.cpp:101). Not fused (basic/SSE always; cylinder, more
 than 4 poles, UPML with dispersive; cell_model.h:116-118): the state is in the extensions.
 

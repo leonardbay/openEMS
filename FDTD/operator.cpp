@@ -63,7 +63,6 @@ Operator* Operator::New(unsigned int numThreads)
 Operator::Operator() : Operator_Base()
 {
 	m_Exc = 0;
-	m_InvaildTimestep = false;
 	m_TimeStepVar = 3;
 	m_numThreads = 0;
 	m_Coeffs = NULL;
@@ -161,6 +160,7 @@ void Operator::Init()
 
 	m_Exc = 0;
 	m_TimeStepFactor = 1;
+	opt_dT = 0;
 	for (int n=0; n<6; ++n)
 		m_BC_Size[n] = 0;
 	SetMaterialAvgMethod(QuarterCell);
@@ -918,7 +918,7 @@ void Operator::FreeCoeffs()
 
 void Operator::InitDataStorage()
 {
-	// those of a build before (a multi-grid builds again with another timestep)
+	// those of a build before
 	delete m_epsR_ptr; m_epsR_ptr = NULL;
 	delete m_kappa_ptr; m_kappa_ptr = NULL;
 	delete m_mueR_ptr; m_mueR_ptr = NULL;
@@ -1203,32 +1203,35 @@ void Operator::SetEC(int n, const unsigned int pos[3], unsigned int mask, const 
 		ECTableToDense();
 }
 
-int Operator::CalcECOperator( DebugFlags debugFlags )
+// the circuit values and the largest stable timestep for them, 0 if there is no geometry
+double Operator::CalcMaxTimestep()
 {
-	m_DebugFlags = debugFlags;
 	Init_EC();
 	InitDataStorage();
 
 	if (Calc_EC()==0)
+		return 0;
+
+	CalcTimestep();
+	return dT;
+}
+
+int Operator::CalcECOperator( DebugFlags debugFlags )
+{
+	m_DebugFlags = debugFlags;
+	const double forced_dT = dT;
+	dT = CalcMaxTimestep();
+	if (dT==0)
 		return -1;
 
-	m_InvaildTimestep = false;
-	opt_dT = 0;
-	if (dT>0)
+	if (forced_dT>0)
 	{
-		double save_dT = dT;
-		CalcTimestep();
 		opt_dT = dT;
-		if (dT<save_dT)
-		{
-			cerr << "Operator::CalcECOperator: Warning, forced timestep: " << save_dT << "s is larger than calculated timestep: " << dT << "s! It is not recommended using this timestep!! " << endl;
-			m_InvaildTimestep = true;
-		}
-
-		dT = save_dT;
+		if (forced_dT<=dT)
+			dT = forced_dT;
+		else   // never above the limit: the fields would overflow
+			cerr << "Operator::CalcECOperator: Warning, the forced timestep of " << forced_dT << " s is too large, using the largest stable one: " << dT << " s" << endl;
 	}
-	else
-		CalcTimestep();
 
 	dT*=m_TimeStepFactor;
 
@@ -1242,6 +1245,13 @@ int Operator::CalcECOperator( DebugFlags debugFlags )
 
 	m_Exc->Reset(dT);
 
+	BuildOperator();
+	return 0;
+}
+
+// the coefficients, boundaries and extensions for the timestep dT
+void Operator::BuildOperator()
+{
 	InitOperator();
 
 	if (m_ECCoeffs==NULL)   // else computed from the circuit values when read
@@ -1289,11 +1299,11 @@ int Operator::CalcECOperator( DebugFlags debugFlags )
 			++it;
 	}
 
-	if (debugFlags & debugMaterial)
+	if (m_DebugFlags & debugMaterial)
 		DumpMaterial2File( "material_dump" );
-	if (debugFlags & debugOperator)
+	if (m_DebugFlags & debugOperator)
 		DumpOperator2File( "operator_dump" );
-	if (debugFlags & debugPEC)
+	if (m_DebugFlags & debugPEC)
 		DumpPEC2File( "PEC_dump" );
 
 	if (m_ECTable && (g_settings.GetVerboseLevel()>0))
@@ -1304,8 +1314,6 @@ int Operator::CalcECOperator( DebugFlags debugFlags )
 		FreeEC();
 
 	m_Coeffs->Finalize();
-
-	return 0;
 }
 
 void Operator::ApplyElectricBC(bool* dirs)
@@ -2821,7 +2829,7 @@ double Operator::CalcNumericPhaseVelocity(unsigned int start[3], unsigned int st
 		int nPP = (n+2)%3;
 		if ((fabs(propDir[n])==1) && (propDir[nP]==0) && (propDir[nPP]==0))
 		{
-			double kx = asin(average_mesh_disc[0]/c0/dT*sin(2*PI*freq*dT/2))*2/average_mesh_disc[0];
+			double kx = asin(average_mesh_disc[n]/c0/dT*sin(2*PI*freq*dT/2))*2/average_mesh_disc[n];
 			return 2*PI*freq/kx;
 		}
 	}

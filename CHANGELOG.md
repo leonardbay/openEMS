@@ -125,6 +125,8 @@ to what a user notices, in a few lines; the details belong in the commit.
 - The progress line shows timesteps per second (`TS/s`) instead of seconds
   per timestep.
 - The NF2FF far-field calculation is much faster.
+- A forced `TimeStep` that is too large is reduced to the largest stable one,
+  with a warning. Before, the simulation ran with it and was unstable.
 - Python: `Run()` raises a `RuntimeError` with the reason if the setup fails,
   e.g. without an excitation or with too few mesh lines. Before, it printed
   the reason and returned a number, and the script went on.
@@ -132,8 +134,9 @@ to what a user notices, in a few lines; the details belong in the commit.
   the setup fails, instead of returning a number.
 - Python: `SetBoundaryCond()` rejects numbers that are not a boundary
   condition, and its error names the entry and the valid values.
-- Python: `AddEdges2Grid()` warns about primitives it adds no mesh lines for,
-  i.e. everything but boxes and points, and those with a transform.
+- Python: `AddEdges2Grid()` supports polygons and linear polygons (axis-aligned
+  edges and bounding box) and warns about primitives it adds no mesh lines for,
+  i.e. everything but boxes, points and polygons, and those with a transform.
 - Python: `Run()` rejects abbreviated option names, e.g. `verbos=1`.
 - Python: `Run()` creates `sim_path` with its missing parent folders.
 - Python: solver, far field and SAR settings that were silently ignored or
@@ -151,6 +154,8 @@ to what a user notices, in a few lines; the details belong in the commit.
 - Python: coaxial, stripline and CPW ports had no `u_time` and `i_time`, unlike
   the other ports.
 - Matlab/Octave: `'RefPlaneShift'` of a waveguide port ended in an error.
+- Matlab/Octave: `AddLumpedPort` with a column vector as `start` or `stop` and a
+  row vector as the other one put the voltage probe in the wrong place.
 - Python: a second `CalcPort()` with a complex reference impedance kept
   `ut_inc`, `ut_ref`, `it_inc` and `it_ref` of the call before.
 - Python: a curve port ignored `ref_plane_shift` without the warning it meant to
@@ -167,6 +172,12 @@ to what a user notices, in a few lines; the details belong in the commit.
   -20 dB. It now reflects as little as a material without dispersion.
 - Conducting sheets inside the sub-grid of a cylindrical multi-grid could be
   without loss, by chance.
+- The grids of a cylindrical multi-grid used different timesteps with a
+  `TimeStepFactor`, and with a sinusoidal excitation of some frequencies. The
+  fields were wrong.
+- A cylindrical multi-grid whose outer grid has the smallest timestep could
+  leave out poles of a Debye material that this timestep allows, and conducting
+  sheets that become metal, e.g. inside a PML or with zero conductivity.
 - A conducting sheet across the first alpha line of a closed cylindrical mesh
   had no loss there.
 - A conducting sheet on the axis of a closed cylindrical mesh, e.g. a thin wire,
@@ -241,6 +252,8 @@ to what a user notices, in a few lines; the details belong in the commit.
   steady state.
 - Python: a second `Run()` in the same script printed the timestep and other
   numbers of its setup with two decimals, e.g. `Timestep (s): 0.00` (#256).
+- A plane wave with `SetFrequency` along y or z leaked out of its box if the
+  cells were not cubic.
 - `--disable-dumps` (`disable_dumps=True`) made a run with a frequency domain
   field dump fail at its end.
 - A lumped RLC element (series, or parallel with an L) that touches the PML
@@ -264,6 +277,15 @@ to what a user notices, in a few lines; the details belong in the commit.
   mesh missed one alpha cell: with 32 alpha lines the radiated power was up to
   5 % and the directivity 0.15 dB too low. Fields recorded by an older version
   still give the old result.
+- The far field (NF2FF) of a box with its sides between the mesh lines was
+  wrong, the directivity of a short dipole up to 1.8 dB too high with cells of
+  1/15 wavelength: the faces of the box did not meet at its edges. A flat field
+  dump on the nodes of the mesh now ends at the mesh lines closest to its sides.
+- A field dump with `sub_sampling` ended before the last mesh line of its box if
+  the number of cells is not a multiple of the step. The far field of such a
+  NF2FF box was wrong, e.g. by 1 dB with every 4th line.
+- `CalcNF2FF` failed for a box with a face on the first mesh line recorded with
+  `opt_resolution`: a flat field dump there had this line twice.
 - A waveguide port around the whole axis of a closed cylindrical mesh missed two
   alpha lines: its power was too low, with 32 alpha lines by about 6 %.
 - A current probe around the whole axis of a closed cylindrical mesh missed one
@@ -284,6 +306,9 @@ to what a user notices, in a few lines; the details belong in the commit.
   dumps got a wrong alpha component of the E-field in the first alpha cell.
 - A local absorbing sheet at the edge of the mesh that faces outwards read
   outside the fields, often with a crash. It is skipped with a warning.
+- A local absorbing sheet with `NormalSignPositive=False` took the size of the
+  cell behind it: on a graded mesh it reflected too much. So did a `MUR_1ST_SA`
+  sheet if the first two cells in front of it differ in size.
 - A dispersive material (Drude, Lorentz, Debye) across the first alpha line of
   a closed cylindrical mesh was missing there: the fields were wrong, and with
   a Drude or Lorentz material they could grow without bound.
