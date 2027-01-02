@@ -41,6 +41,13 @@ to what a user notices, in a few lines; the details belong in the commit.
 - `python -m openEMS.compare <sim_path_a> <sim_path_b>` (or
   `openEMS.compare.compare_sim_results()`) compares the probes and field
   dumps of two runs.
+- An impedance matching absorbing boundary, `'IMP'` (4): it absorbs as well as
+  `'MUR'`, but it only ever takes energy, so the fields do not grow where a
+  dielectric or metal ends close to it. For a waveguide mode give its wave
+  impedance, `SetBoundaryCond(BC, IMP_Impedance=500)` (Matlab
+  `'IMP_Impedance',500`).
+- Python: the phase velocity of a `'MUR'` boundary, e.g. for a waveguide mode:
+  `SetBoundaryCond(BC, MUR_PhaseVelocity=4e8)`, as in Matlab.
 - A DC-free Gaussian pulse, `SetGaussExcite(f0, fc, dc_free=True)` (Matlab
   `'DCFree',1`): it leaves no static charge behind, e.g. in a structure
   closed by PEC.
@@ -114,6 +121,10 @@ to what a user notices, in a few lines; the details belong in the commit.
 - The CPU engines use all threads (`--numThreads`); `sse`, `sse-compressed`
   and `multithreaded` are one engine now. Small models run up to twice as
   fast, cylindrical multi-grid meshes 12-25 % faster.
+- Dispersive materials (Drude, Lorentz, Debye) and conducting sheets run on
+  all threads as well. This makes the default engine faster, and
+  `--engine=cpu` if a material reaches into a PML, e.g. a PCB laminate, or
+  on a closed cylindrical mesh.
 - The setup is 5-10x faster on large models and on those with many primitives,
   most of it runs on all threads now, and openEMS prints how long it took.
 - The setup needs less memory: per million cells the peak drops from 93 to
@@ -146,9 +157,15 @@ to what a user notices, in a few lines; the details belong in the commit.
 
 ### Fixed
 
+- Models with more than 2^32 cells got the materials of their cells mixed up.
 - Python: `CalcPort()` with both `ref_impedance` and `ref_plane_shift` moved the
   reference plane with the wrong line impedance, which gave wrong S-parameters,
   e.g. in the CRLH extraction tutorial.
+- Moving the reference plane (`ref_plane_shift`, Matlab `'RefPlaneShift'`) of a
+  transmission line port left out the attenuation of the line, which gave wrong
+  S-parameters of a lossy one.
+- An over sampling of 0, from Octave/Matlab, a model file or `AddDump()` and
+  `AddProbe()` (`over_sampling=0`), crashed the setup. It sets nothing now.
 - Python: a numpy number as port resistance or reference impedance left the
   port without `ut_inc`, `ut_ref`, `it_inc` and `it_ref`.
 - Python: coaxial, stripline and CPW ports had no `u_time` and `i_time`, unlike
@@ -324,13 +341,16 @@ to what a user notices, in a few lines; the details belong in the commit.
 - An option of `Run()` stayed on for later runs in the same Python script: after
   `Run(..., no_simulation=True)` the same object never simulated anything, and
   `legacyHDF5Dumps=True` even applied to all other simulations.
-- Python: `CalcNF2FF()` returned the stored far field also after another
-  simulation in the same folder or for another phase center. It is now
-  calculated again unless it is the requested one and the recorded fields are
-  unchanged. Without recorded fields it raises an error, before the directivity
-  was 0. A recording box with a single face works.
+- `CalcNF2FF()` (Python and Matlab/Octave) returned the stored far field also
+  after another simulation in the same folder or for other settings, e.g. the
+  phase center. It is calculated again unless settings and recorded fields are
+  unchanged, and a failure is an error, as is deleting or switching off only
+  some of the recorded faces. A Python recording box with a single face works.
 - Python: `CalcPort()` of a waveguide port takes a list of frequencies, like
   the other ports.
+- An `OverSampling` of 1 in a model file, e.g. from
+  `InitFDTD(..., 'OverSampling', 1)`, was ignored and 4 was used. Probes and
+  dumps of such a model have four times fewer samples now.
 
 ### Build
 
@@ -353,6 +373,7 @@ to what a user notices, in a few lines; the details belong in the commit.
   along.
 - With vcpkg (Windows), only the Boost libraries openEMS uses are built
   instead of all of Boost, which is much faster.
+- Builds without warnings with GCC, Clang and MSVC.
 
 ### Upgrade notes
 

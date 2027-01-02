@@ -700,6 +700,25 @@ Built with CSXCAD `4cddef4`.
 | upstream's suite (`run_testsuite.py --unittests`, `sse`) | 48 passed, none failed |
 | a small board (fork/tools/resume_test.py), unbroken against slices, on `basic`, `sse`, `cpu`, `gpu-reference`, `gpu` | equal bit for bit |
 
+### The impedance ABC (`IMP`), 2027-01-01
+
+Upstream's new boundary (`0225aec`) keeps values of its own. Its models in `Engine_Compare.py` (box, beside a PML,
+cylinder, two nested multi-grids) and the dispersive cylinder, unbroken against three slices with `slice_harness.py`
+on `basic`, `sse`, `cpu`, `gpu-reference` and `gpu` (RTX 5080): equal bit for bit. Each saved part zeroed in turn
+(`SLICE_NEGATIVE=1`): the loss of any of the boundary's own parts changes the results.
+
+### fork-v0.37.0-230-g88c4413 (2027-01-01, by the nightly job)
+
+The release before merged with upstream's 17 commit(s) up to `88c4413`. The state review: done by hand.
+Built with CSXCAD `239cd2e`.
+
+| Test | Result |
+|---|---|
+| `ctest` | 100% tests passed, 0 tests failed out of 7 |
+| the Python unit tests | Ran 414 tests, OK (skipped=1) |
+| upstream's suite (`run_testsuite.py --unittests`, `sse`) | 49 passed, none failed |
+| a small board (fork/tools/resume_test.py), unbroken against slices, on `basic`, `sse`, `cpu`, `gpu-reference`, `gpu` | equal bit for bit |
+
 ## Incidents
 
 - 12-02: the harness's work folders were in `/tmp`, which on M1 is a 32 GB tmpfs held in RAM. Once time-domain dumps

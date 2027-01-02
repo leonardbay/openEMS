@@ -28,7 +28,7 @@ from there, now or days later, on the same machine or another.
   200 M cells). A scheduler can place slices like any other short job.
 - **The same results as an unbroken run, bit for bit.** Every probe value and every field dump of a sliced run equals
   the unbroken run's, on every engine: basic, SSE, the CPU engine and the GPU engine (HIP/CUDA, and the reference
-  backend). Tested on every simulation of openEMS's own samples: absorbing boundaries (PML, Mur), Lorentz, Drude and
+  backend). Tested on every simulation of openEMS's own samples: absorbing boundaries (PML, Mur, impedance), Lorentz, Drude and
   Debye materials, conducting sheets, lumped RLC elements and ports, plane waves, cylindrical meshes, SAR, mode
   matching, NF2FF boxes, steady-state detection, time- and frequency-domain dumps.
 - **Fault tolerance.** A crash, a preemption or a reboot costs at most one slice, not the whole simulation, and the
@@ -145,8 +145,8 @@ Every claim above is tested. The plan, with each test's pass criterion and its s
 
 ## Status
 
-This release: **fork-v0.37.0-213-gb57b436**, upstream's master at `b57b436` (v0.37.0-213-gb57b436) with this change,
-complete and tested. Build it with CSXCAD `4cddef4` or later, which it is tested with. The first lines openEMS prints name the release it was built from
+This release: **fork-v0.37.0-230-g88c4413**, upstream's master at `88c4413` (v0.37.0-230-g88c4413) with this change,
+complete and tested. Build it with CSXCAD `239cd2e` or later, which it is tested with. The first lines openEMS prints name the release it was built from
 (`openEMS 64bit -- version fork-…`). The design and the state a run keeps: [fork/RESUME.md](fork/RESUME.md),
 [fork/state-inventory.md](fork/state-inventory.md). The test tools: [fork/tools](fork/tools). The change in short:
 [CHANGELOG.md](CHANGELOG.md) under `Unreleased`.
@@ -176,6 +176,7 @@ of the fork is not a Python version number.
 - `fork-v0.37.0-171-g30c9814` (2026-12-29): upstream's 10 commit(s) since.
 - `fork-v0.37.0-196-gfe26101` (2026-12-30): upstream's 25 commit(s) since.
 - `fork-v0.37.0-213-gb57b436` (2026-12-30): upstream's 17 commit(s) since.
+- `fork-v0.37.0-230-g88c4413` (2027-01-01): upstream's 17 commit(s) since.
 
 ## Licence
 

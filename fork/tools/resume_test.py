@@ -1,4 +1,4 @@
-"""Save and resume against an unbroken run, per engine: a small board with an 8-cell PML, conducting sheets, FR-4 with
+"""Save and resume against an unbroken run, per engine: a small board with an 8-cell PML and two impedance matching walls beside it, conducting sheets, FR-4 with
 loss, a copper body (surface impedance), a lumped port, a lumped L, a lumped C and a series R-L-C (RLC state), an NF2FF box
 and a current dump (FD sums). A fixed number of
 timesteps (no end criteria), so both runs stop at the same step. Pass: the probes' time-domain files (their header's
@@ -20,7 +20,7 @@ def build(nrts):
     from openEMS import openEMS
     fdtd = openEMS(NrTS=nrts, EndCriteria=0)
     fdtd.SetGaussExcite(1.5e9, 1.2e9)
-    fdtd.SetBoundaryCond(["PML_8"] * 6)
+    fdtd.SetBoundaryCond(["IMP", "PML_8", "PML_8", "PML_8", "PML_8", "IMP"])
     csx = ContinuousStructure()
     fdtd.SetCSX(csx)
     g = csx.GetGrid()

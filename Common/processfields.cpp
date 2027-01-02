@@ -273,7 +273,7 @@ void ProcessFields::CalcMeshPos()
 			}
 		}
 	}
-	if ((m_SampleType==OPT_RESOLUTION))
+	if (m_SampleType==OPT_RESOLUTION)
 	{
 		std::vector<unsigned int> tmp_pos;
 		double oldPos=0;

@@ -51,6 +51,9 @@ than 4 poles, UPML with dispersive; cell_model.h:116-118): the state is in the e
 
 - UPML (engine_ext_upml.h:64-65): `volt_flux`, `curr_flux` ArrayNIJK over the PML region, persistent; no GPU twin (fused).
 - Mur, absorbing BC, excitation, TFSF, cylinder, sub-grid coupling: transient or stateless (excitation is a function of `numTS`).
+- Impedance ABC (`IMP`, engine_ext_impedance_abc.h, since upstream's 0225aec): `m_Hn`, the normal current on the wall, persistent;
+  with a PML beside the wall also `m_volt[2]` (the last voltages there) and `m_W[3]` (the fluxes), else `m_volt` is transient.
+  GPU `GPU_Ext_Impedance_ABC` `op.Hn`, `op.s[2]`, `op.W`. What a sub-grid leaves for the base grid is in the field.
 - Lorentz/Drude (engine_ext_dispersive.h:58,62; engine_ext_lorentzmaterial.h:51,55): `volt_ADE/curr_ADE[order][3][count]`,
   `volt_Lor_ADE/curr_Lor_ADE`, where `m_*_ADE_On[o]`; GPU `GPU_Ext_Dispersive` `op.ade` (gpu_ext.cpp:717), `op.lor` (646).
 - Debye (engine_ext_debyematerial.h:79,85): `volt_pole_ADE[poles][3][count]` persistent; `volt_pre_ADE`, `volt_ADE[0]`

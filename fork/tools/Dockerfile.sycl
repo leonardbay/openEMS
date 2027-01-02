@@ -6,7 +6,7 @@
 #   docker build -f fork/tools/Dockerfile.sycl -t openems-sycl .     (from the repository's root; a full clone)
 #   docker run --rm -e ONEAPI_DEVICE_SELECTOR=opencl:cpu openems-sycl python /w/resume_test.py <work> gpu
 FROM ubuntu:24.04
-ARG CSXCAD_REF=4cddef46e664c54f1f52dcc203c4e61a82565639
+ARG CSXCAD_REF=239cd2e325f5933327e3fb810eee895d31d7fe92
 ARG FPARSER_REF=4b9c845b449b520c4b8c5f23c74cd04820084f81
 ARG DPCPP_PKG=intel-oneapi-dpcpp-cpp-2026.2
 ENV DEBIAN_FRONTEND=noninteractive

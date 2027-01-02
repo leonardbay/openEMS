@@ -74,7 +74,7 @@ public:
 	void SetNumberOfTimeSteps(unsigned int val) {NrTS = (val>(unsigned int)INT_MAX) ? (unsigned int)INT_MAX : val;}
 	void SetEnableDumps(bool val) {Enable_Dumps=val;}
 	void SetEndCriteria(double val) {endCrit=val;}
-	void SetOverSampling(int val) {m_OverSampling=val;}
+	void SetOverSampling(int val) {if (val>0) m_OverSampling=val;} //!< a value below 1 sets nothing
 	void SetCellConstantMaterial(bool val) {m_CellConstantMaterial=val;}
 	//! Mesh metal without gaps, unless its property says otherwise
 	void SetSeamlessMetal(bool val) {m_SeamlessMetal=val;}
@@ -133,7 +133,12 @@ public:
 	int Get_BC_Type(int idx);
 	void Set_BC_PML(int idx, unsigned int size);
 	int Get_PML_Size(int idx);
+	//! the phase velocity (m/s) of the Mur ABC at boundary \a idx, 0: the material's
 	void Set_Mur_PhaseVel(int idx, double val);
+	double Get_Mur_PhaseVel(int idx) const;
+	//! the wave impedance (Ohm) of the impedance ABC at boundary \a idx, 0: the material's
+	void Set_IMP_Impedance(int idx, double val);
+	double Get_IMP_Impedance(int idx) const;
 
 	//! Get information about external libs used by openEMS
 	static std::string GetExtLibsInfo(std::string prefix="\t");
@@ -238,6 +243,7 @@ protected:
 	int m_BC_type[6];
 	unsigned int m_PML_size[6];
 	double m_Mur_v_ph[6];
+	double m_IMP_Z[6];
 
 	//! Setup local absorbing boundary conditions
 	void SetupAbsorbingSheets();
